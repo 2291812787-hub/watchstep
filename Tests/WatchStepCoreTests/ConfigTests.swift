@@ -42,6 +42,46 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(c.isActive(at: at(23)), "十点之后就静默是旧默认值的 bug，现在要管到午夜")
     }
 
+    // MARK: - 早晨的唤醒排期
+
+    /// 4.19 的 bug：夜里不排后台唤醒，第二天 8:00 时段开始了却没人叫醒 App，
+    /// 整条通知链是空的 —— 用户看到的「8:30 没提醒，点进去才激活」。
+    ///
+    /// 现在夜里要把这一次唤醒排到「下次时段开始」，靠的就是这个函数。
+    func testNextActiveStartPointsAtTomorrowMorning() throws {
+        let c = Config()
+        let cal = Calendar.current
+
+        func at(_ hour: Int, _ minute: Int = 0) -> Date {
+            var comps = cal.dateComponents([.year, .month, .day], from: Date())
+            comps.hour = hour
+            comps.minute = minute
+            comps.second = 0
+            return cal.date(from: comps)!
+        }
+
+        // 凌晨两点：下一次开工是今天早上 8:00（默认 startMinute = 8*60）
+        let next = try XCTUnwrap(c.nextActiveStart(after: at(2)))
+        XCTAssertEqual(cal.component(.hour, from: next), 8)
+        XCTAssertEqual(cal.component(.minute, from: next), 0)
+        XCTAssertEqual(cal.startOfDay(for: next), cal.startOfDay(for: at(2)),
+                       "凌晨两点问，答案应该是同一天的 8:00，不是明天")
+
+        // 深夜 23:59：下一次是明天 8:00
+        let tomorrow = try XCTUnwrap(c.nextActiveStart(after: at(23, 59)))
+        XCTAssertEqual(cal.component(.hour, from: tomorrow), 8)
+        XCTAssertEqual(cal.startOfDay(for: tomorrow),
+                       cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: at(23, 59)))!)
+
+        // 已经开工的时刻不必再问
+        XCTAssertNil(c.nextActiveStart(after: at(10)))
+
+        // 总开关关掉就没有「下一次」
+        var off = Config()
+        off.enabled = false
+        XCTAssertNil(off.nextActiveStart(after: at(2)))
+    }
+
     // MARK: - 迁移闸门
 
     /// 装过测试包留下的存档：没有 configVersion 键，参数是 3/1。

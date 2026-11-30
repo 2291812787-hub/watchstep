@@ -192,9 +192,21 @@ final class WatchEngine: ObservableObject {
         reloadConfig()
 
         let now = Date()
+
+        // 每次 tick 都续一次后台唤醒。
+        //
+        // 以前只在 boot() 和「后台任务完成」时排。那一次若被系统直接丢掉
+        // （watchOS 只给大约 4 次/小时，还会静默吞掉），后面就再没有第二个人
+        // 去排 —— App 从此彻底睡死，直到用户主动点进来。充电过程中的整段
+        // 「盲区」就是它造成的。
+        // reschedule() 内部有 60 秒节流，重复调用是免费的。
+        WatchBackgroundScheduler.shared.reschedule()
+
         // 留痕：后台到底有没有在跑。这是唯一能证伪"死在后台"的依据，
         // 自检页会把这两个数摆出来。
-        AnchorStore.shared.lastTickAt = now
+        //
+        // **必须在 saneAnchor 之后写**：saneAnchor 的「断了 6 小时」判据读的就是
+        // 这个键，先写等于把它自己刚数好的证据擦掉 —— 那个分支从来没生效过。
         AnchorStore.shared.tickCount += 1
         if isBackgroundNow() {
             AnchorStore.shared.lastBgTickAt = now
@@ -202,6 +214,7 @@ final class WatchEngine: ObservableObject {
         }
         let cfg = config
         let anchor = saneAnchor(now: now, cfg: cfg)
+        AnchorStore.shared.lastTickAt = now
 
         // force 的语义就是「现在到底怎样」：用户点进来、回到前台、后台任务醒来、
         // 常驻会话启动。这种时刻绝不能拿缓存回答 —— 刚走够 200 步点进来却读到
@@ -388,6 +401,45 @@ final class WatchEngine: ObservableObject {
                 }
             }
             stepsInWindow = 0
+        }
+
+        // ---- 「刚才在充电」事后追认 ----
+        //
+        // 上面那段只在「充电这一刻 App 恰好醒着」时才生效。可手表一插上电、屏幕一黑，
+        // App 很快被系统挂起，那段时间一次 tick 都不会跑 —— 于是充电前排好的整条
+        // 通知链照点照响，用户看到的正是「人没在走，每 3 分钟一条『还差 N 步』，
+        // 一直响到点开 App 才停」。
+        //
+        // 链是提前写死在系统里的，App 不跑就没有任何人能撤掉它。所以只能**事后**
+        // 认出这件事：电量是唯一留得下的证据 —— 十几分钟里涨 3% 只可能是插着线。
+        //
+        // 认定之后补一次「按暂停」：锚点推到现在（拔线后拿到完整的新窗口，
+        // 而不是被「已超时两小时」迎头一棒），链整条撤掉，通知中心里那批一起清。
+        // 紧接着调用的 reconcile 会按新锚点重排，所以这里撤空是安全的。
+        let dft = UserDefaults.standard
+        let lastPct = dft.object(forKey: "env.lastBatteryPct") as? Int
+        let lastPctAt = dft.object(forKey: "env.lastBatteryPctAt") as? Date
+        if !(quiet == .charging || quiet == .offWrist),
+           env.batteryPercent >= 0, let lp = lastPct, lp >= 0,
+           let lat = lastPctAt,
+           now.timeIntervalSince(lat) > 10 * 60,
+           env.batteryPercent - lp >= 3 {
+            effAnchor = now
+            effSteps = 0
+            stepsInWindow = 0
+            AnchorStore.shared.anchor = now
+            AnchorStore.shared.nudgingSince = nil
+            AnchorStore.shared.noteChain(
+                "电量 \(lp)%→\(env.batteryPercent)%（中间 \(Int(now.timeIntervalSince(lat) / 60)) 分钟没醒）：判定刚充过电，按暂停处理，锚点推到现在"
+            )
+            NotificationPlanner.shared.disarmRelay()
+            NotificationPlanner.shared.replaceChain([], now: now) { _ in "" }
+            NotificationPlanner.shared.clearDeliveredNotificationCenter()
+            pendingNotifications = 0
+        }
+        if env.batteryPercent >= 0, !(quiet == .charging) {
+            dft.set(env.batteryPercent, forKey: "env.lastBatteryPct")
+            dft.set(now, forKey: "env.lastBatteryPctAt")
         }
 
         // ---- 先认账：挂起期间链上过点的槽位可能已经真弹过了 ----

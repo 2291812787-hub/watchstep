@@ -85,6 +85,31 @@ struct Config: Codable, Equatable {
     func isActive(at date: Date, calendar: Calendar = .current) -> Bool {
         guard enabled else { return false }
         if isPaused(at: date) { return false }
+        return inWindow(at: date, calendar: calendar)
+    }
+
+    /// 下一次「生效时段」开始的时刻；现在就在时段内则返回 nil。
+    ///
+    /// 唯一的用途：**夜里排一次早晨的唤醒**。watchOS 不会因为时间到了就把
+    /// App 叫起来，而夜里我们故意不再排任何东西（省电），于是第二天早上
+    /// 系统里既没有待发通知、也没有排着队的后台任务 —— 用户看到的就是
+    /// 「8:30 该开始了，但一条提醒都没有，非要点进去才激活」。
+    ///
+    /// 暂停不影响这个判断：暂停只是「此刻别吵」，不是「明天也别开工」。
+    func nextActiveStart(after date: Date, calendar: Calendar = .current) -> Date? {
+        guard enabled else { return nil }
+        if inWindow(at: date, calendar: calendar) { return nil }
+        // 一分钟一步往后找，最多 25 小时：跨午夜的时段（22:00–06:00）也覆盖得到。
+        var probe = date.addingTimeInterval(60)
+        for _ in 0..<(25 * 60) {
+            if inWindow(at: probe, calendar: calendar) { return probe }
+            probe = probe.addingTimeInterval(60)
+        }
+        return nil
+    }
+
+    /// 只判断「在不在时段里」，不看暂停、不看总开关。
+    private func inWindow(at date: Date, calendar: Calendar) -> Bool {
         if startMinute == endMinute { return true }
 
         let comps = calendar.dateComponents([.hour, .minute], from: date)

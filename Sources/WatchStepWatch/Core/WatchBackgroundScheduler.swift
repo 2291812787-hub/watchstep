@@ -36,12 +36,21 @@ final class WatchBackgroundScheduler {
         UserDefaults.standard.set(now, forKey: "bg.lastScheduledAt")
         scheduleRequested = true
 
-        // 时段外（含手动暂停）一律不排后台唤醒。
-        // 排了也只是把 App 从深睡里拽起来一次，然后 tick 立刻早退 —— 纯耗电。
-        // 不排的代价只是「明早第一次唤醒晚一点」，打开 App 会重新排上。
-        guard WatchEngine.shared.config.isActive(at: now) else { return }
-
-        let fireAt = now.addingTimeInterval(max(60, interval))
+        // 时段外**也要排**，排到「下次开始」那一刻。
+        //
+        // 旧代码这里是 `guard ... isActive(at: now) else { return }`，注释还写着
+        // 「不排的代价只是明天第一次唤醒晚一点，打开 App 会重新排上」。那句是错的：
+        // 夜里不排，第二天早上系统里既没有待发通知、也没有排队中的后台任务，
+        // 于是 8:30 时段开始了却没有任何东西叫醒 App —— 用户看到的正是
+        // 「8:30 那会儿没有提醒，必须点进去才激活」。
+        //
+        // 排到下个时段起点，代价是整夜一次唤醒（不是每 5 分钟一次），可以接受。
+        let cfg = WatchEngine.shared.config
+        var fireAt = now.addingTimeInterval(max(60, interval))
+        if !cfg.isActive(at: now) {
+            guard let next = cfg.nextActiveStart(after: now) else { return }
+            fireAt = next.addingTimeInterval(15)
+        }
         WKApplication.shared().scheduleBackgroundRefresh(
             withPreferredDate: fireAt,
             userInfo: nil
