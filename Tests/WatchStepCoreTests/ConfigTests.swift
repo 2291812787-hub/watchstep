@@ -54,7 +54,7 @@ final class ConfigTests: XCTestCase {
         var c = Config()
         c.enabled = true
         c.startMinute = 8 * 60
-        c.endMinute = 24 * 60
+        c.endMinute = 22 * 60
         c.pausedUntil = nil
         let cal = Calendar.current
 
