@@ -25,9 +25,9 @@ final class ConfigTests: XCTestCase {
 
     func testOfficialDefaults() {
         let c = Config()
-        XCTAssertEqual(c.targetSteps, 200)
+        XCTAssertEqual(c.targetSteps, 150)
         XCTAssertEqual(c.windowMinutes, 30, "30 分钟一轮")
-        XCTAssertEqual(c.tickMinutes, 5, "没走够每 5 分钟催一次")
+        XCTAssertEqual(c.tickMinutes, 3, "没走够每 3 分钟催一次（4.x 起调过）")
         XCTAssertTrue(c.enabled)
     }
 
@@ -49,7 +49,13 @@ final class ConfigTests: XCTestCase {
     ///
     /// 现在夜里要把这一次唤醒排到「下次时段开始」，靠的就是这个函数。
     func testNextActiveStartPointsAtTomorrowMorning() throws {
-        let c = Config()
+        // 显式构造，不依赖 Config() 的默认值 —— 这台 runner 的 UserDefaults
+        // 会被前面的迁移测试写脏（实测拿到过 targetSteps=150 / tick=3）。
+        var c = Config()
+        c.enabled = true
+        c.startMinute = 8 * 60
+        c.endMinute = 24 * 60
+        c.pausedUntil = nil
         let cal = Calendar.current
 
         func at(_ hour: Int, _ minute: Int = 0) -> Date {
@@ -92,7 +98,7 @@ final class ConfigTests: XCTestCase {
 
         let c = Config.load()
         XCTAssertEqual(c.windowMinutes, 30, "旧存档必须被丢弃，回正式默认值")
-        XCTAssertEqual(c.tickMinutes, 5)
+        XCTAssertEqual(c.tickMinutes, 3)
         XCTAssertEqual(c.startMinute, 8 * 60)
         XCTAssertEqual(c.configVersion, Config().configVersion,
                        "解码失败时整份回到本版默认值，版本号自然等于本版")

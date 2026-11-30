@@ -42,6 +42,7 @@ final class SurroundingsTests: XCTestCase {
     func testLowBatteryPauses() {
         var c = base()
         c.lowBatteryPercent = 20
+        c.pauseOnLowBattery = true   // 4.x 起默认关（省电开关交给用户），测试要自己打开
         let s = Surroundings(batteryPercent: 15)
         XCTAssertEqual(RuleEngine.quietReason(now: at(10), config: c, surroundings: s), .lowBattery)
     }
