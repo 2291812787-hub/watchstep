@@ -1,0 +1,53 @@
+job=ipa
+status=success
+sha=65fe23e5aa261e54736c532cf049a5d6cafb6c61
+run_id=46359704563
+time=2026-11-30T05:30:00Z
+ipa_bytes=464195
+
+======== 所有 error 行 ========
+（以上为全部）
+
+======== 编译日志末尾 ========
+GenerateDSYMFile /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app.dSYM /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app/WatchStep (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app/WatchStep -o /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app.dSYM
+
+AppIntentsSSUTraining (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor --infoplist-path /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app/Info.plist --temp-dir-path /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/WatchStep.build/Release-iphoneos/WatchStep.build/ssu --bundle-id top.webchangming.step --product-path /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app --extracted-metadata-path /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app/Metadata.appintents --metadata-file-list /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/WatchStep.build/Release-iphoneos/WatchStep.build/WatchStep.DependencyMetadataFileList --source-file /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app/Info.plist --archive-ssu-assets
+2026-11-30 05:29:23.940 appintentsnltrainingprocessor[4251:16478] Parsing options for appintentsnltrainingprocessor
+2026-11-30 05:29:23.942 appintentsnltrainingprocessor[4251:16478] Starting AppIntents SSU YAML Generation
+2026-11-30 05:29:23.950 appintentsnltrainingprocessor[4251:16478] No AppShortcuts found - Skipping.
+
+RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app
+
+Validate /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-validationUtility /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app -shallow-bundle -infoplist-subpath Info.plist
+
+Touch /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    /usr/bin/touch -c /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Products/Release-iphoneos/WatchStep.app
+
+** BUILD SUCCEEDED **
+
+
+======== 打包日志末尾 ========
+
+RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app
+
+Validate /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-validationUtility /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app -shallow-bundle -infoplist-subpath Info.plist
+
+Touch /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app (in target 'WatchStep' from project 'WatchStep')
+    cd /Users/runner/work/watchstep/watchstep
+    /usr/bin/touch -c /Users/runner/Library/Developer/Xcode/DerivedData/WatchStep-dmzxtrymevaocgcsnuppyrhznfqp/Build/Intermediates.noindex/ArchiveIntermediates/WatchStep/InstallationBuildProductsLocation/Applications/WatchStep.app
+
+** ARCHIVE SUCCEEDED **
+
