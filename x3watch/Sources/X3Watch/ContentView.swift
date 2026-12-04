@@ -4,6 +4,7 @@ import SwiftUI
 /// 下面整块是 4×N 的单字格子，点哪个当场切，不跳页。
 struct ContentView: View {
     @EnvironmentObject private var store: X3Store
+    @Environment(\.scenePhase) private var phase
 
     private var snap: X3Snapshot { store.snap }
 
@@ -29,6 +30,14 @@ struct ContentView: View {
             // 只刷一次不够：手表切回 App 时 SwiftUI 不会重建 view，
             // .task 不会再跑，界面会一直停在启动那一刻的快照上。
             store.startPolling()
+        }
+        .onChange(of: phase) { _, p in
+            if p == .active {
+                Task { await store.refresh() }
+                store.startPolling()
+            } else {
+                store.stopPolling()
+            }
         }
         .onDisappear { store.stopPolling() }
     }
