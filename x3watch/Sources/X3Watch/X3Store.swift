@@ -17,6 +17,27 @@ final class X3Store: ObservableObject {
     private var inflight: Task<Void, Never>?
 
     /// 合并短时间内的多次刷新请求（比如启动 + 回到前台连续触发）。
+    private var pollTask: Task<Void, Never>?
+
+    /// 主界面在前台时每 4 秒跟真机对一次。原来是「只在出现时刷一次」，
+    /// 那一次要是失败（手表刚点开、网络还没起来），界面就会永远停在缓存上，
+    /// 顶着一条几个小时前的计时自己走秒。这个轮询是修那个的。
+    func startPolling() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self else { return }
+                if !self.busy { await self.refresh() }
+            }
+        }
+    }
+
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
     func refreshSoon() {
         inflight?.cancel()
         inflight = Task { await refresh() }
@@ -25,13 +46,13 @@ final class X3Store: ObservableObject {
     func refresh() async {
         do {
             let s = try await X3Api.snapshot()
+            // 只有真的换了场景才叫醒表盘。每 4 秒无条件 reload 会把电池烧掉。
+            let changed = (s.current?.scene_id != snap.current?.scene_id)
+                || (s.current?.start_ms != snap.current?.start_ms)
             snap = s
             X3Cache.save(s)
-            // 关键：告诉表盘「数据变了，立刻重画」。
-            // 不调这句的话，表盘只能等它自己那条 timeline 到点，用户看到的就是
-            // 「我明明点了，它还在跑自己的」。
             #if canImport(WidgetKit)
-            WidgetCenter.shared.reloadAllTimelines()
+            if changed { WidgetCenter.shared.reloadAllTimelines() }
             #endif
             error = nil
             loaded = true

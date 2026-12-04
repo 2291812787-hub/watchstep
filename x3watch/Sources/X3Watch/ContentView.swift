@@ -12,12 +12,25 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 4) {
             header
+            if let e = store.error, !e.isEmpty {
+                Text(e)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
             grid
         }
         // 手表四角是圆的，内容贴边就会被切掉——四周必须留出余量
         .padding(.horizontal, 7)
         .padding(.vertical, 7)
-        .task { await store.refresh() }
+        .task {
+            await store.refresh()
+            // 只刷一次不够：手表切回 App 时 SwiftUI 不会重建 view，
+            // .task 不会再跑，界面会一直停在启动那一刻的快照上。
+            store.startPolling()
+        }
+        .onDisappear { store.stopPolling() }
     }
 
     // MARK: - 顶行：居中，名字和时长一样大

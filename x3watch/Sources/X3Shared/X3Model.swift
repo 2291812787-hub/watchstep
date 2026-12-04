@@ -16,11 +16,14 @@ enum X3Cfg {
 enum X3Error: LocalizedError {
     case http(Int)
     case decode
+    /// 服务端 HTTP 200 但 body 里写了 {"ok": false, "msg": ...}
+    case server(String)
 
     var errorDescription: String? {
         switch self {
         case .http(let c): return "服务返回 \(c)"
         case .decode: return "返回数据看不懂"
+        case .server(let m): return m
         }
     }
 }
@@ -119,9 +122,12 @@ enum X3Cache {
 enum X3Api {
     private static func makeSession() -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 20
-        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        // 手表刚被点开时网络接口往往还没起来。false 会让第一次请求立刻以
+        // 「没有网络」失败，而主界面只在出现时刷新一次 —— 之后就永远停在
+        // 缓存上（显示的还是安装那一刻的计时，自己一直走秒）。
+        cfg.waitsForConnectivity = true
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: cfg)
     }
@@ -149,6 +155,13 @@ enum X3Api {
         let (data, resp) = try await makeSession().data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw X3Error.http(code) }
+        // 关键：失败时服务端照样回 200，只在 body 里写 {"ok": false, "msg": ...}。
+        // 原来只判 statusCode，于是「时间在未来」这类拒绝被当成成功 ——
+        // 界面先乐观点亮，下一次刷新拿回真实状态，看着就是点一下亮一下再弹回去。
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let ok = obj["ok"] as? Bool, ok == false {
+            throw X3Error.server((obj["msg"] as? String) ?? "服务端拒绝")
+        }
         return data
     }
 
