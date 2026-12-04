@@ -1,98 +1,82 @@
 import SwiftUI
 
-/// 主界面：一行当前场景 + 一整屏单字网格。
-/// 点一个字就直接切，不再进二级列表翻找。
-/// 计时用 Text(_, style: .timer) 交给系统渲染，一秒一秒自己走，不轮询、不耗电。
+/// 一屏到底：顶上一行居中显示「正在计时（全名 + 时长）」，
+/// 下面整块是 4×N 的单字格子，点哪个当场切，不跳页。
 struct ContentView: View {
     @EnvironmentObject private var store: X3Store
 
     private var snap: X3Snapshot { store.snap }
 
-    private let cols = Array(repeating: GridItem(.flexible(), spacing: 3), count: 4)
+    private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 4)
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 3) {
-                head
-                grid
-            }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 1)
+        VStack(spacing: 4) {
+            header
+            grid
         }
+        // 手表四角是圆的，内容贴边就会被切掉——四周必须留出余量
+        .padding(.horizontal, 7)
+        .padding(.vertical, 7)
         .task { await store.refresh() }
     }
 
-    // MARK: - 顶部：当前场景，压成一行（名字用全名，计时用系统计时器）
+    // MARK: - 顶行：居中，名字和时长一样大
 
-    @ViewBuilder
-    private var head: some View {
-        HStack(spacing: 4) {
-            if let c = snap.current {
-                Text(c.name)
-                    .font(.system(size: 13, weight: .semibold))
+    private var header: some View {
+        HStack(spacing: 5) {
+            Text(snap.current?.name ?? (store.loaded ? "未在计时" : "读取中…"))
+                .font(.system(size: 14, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(snap.current == nil ? Color.secondary : Color.primary)
+
+            if let start = snap.startDate {
+                // .timer 自己走秒，不用刷新、不耗电
+                Text(start, style: .timer)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                if let start = snap.startDate {
-                    Text(start, style: .timer)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(x3Fmt(c.elapsed))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(.secondary)
             } else {
-                Text(store.loaded ? "点一个字开始" : "读取中…")
-                    .font(.system(size: 13))
+                Text("--:--")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 2)
-
-        if let e = store.error {
-            Text(e)
-                .font(.system(size: 9))
-                .foregroundStyle(.orange)
-                .lineLimit(1)
-        }
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    // MARK: - 网格：只有单字
+    // MARK: - 单字网格：撑满剩下的地方
 
-    @ViewBuilder
     private var grid: some View {
-        if snap.scenes.isEmpty {
-            ProgressView().padding(.top, 6)
-        } else {
-            LazyVGrid(columns: cols, spacing: 3) {
-                ForEach(snap.scenes) { s in
-                    cell(s)
+        let scenes = snap.scenes
+        let rows = max(1, Int(ceil(Double(max(scenes.count, 1)) / 4.0)))
+
+        return GeometryReader { geo in
+            let h = max(26, (geo.size.height - CGFloat(rows - 1) * 4) / CGFloat(rows))
+            LazyVGrid(columns: cols, spacing: 4) {
+                ForEach(scenes) { s in
+                    Button {
+                        Task { await store.switchTo(s) }
+                    } label: {
+                        Text(s.short)
+                            .font(.system(size: 20, weight: .medium, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: h)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(snap.current?.scene_id == s.id
+                                          ? Color.accentColor.opacity(0.45)
+                                          : Color.white.opacity(0.09))
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.top, 1)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
-    }
-
-    private func cell(_ s: X3Scene) -> some View {
-        let on = snap.current?.scene_id == s.id
-        return Button {
-            Task { await store.switchTo(s) }
-        } label: {
-            Text(s.short)
-                .font(.system(size: 17, weight: on ? .bold : .regular, design: .rounded))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .frame(maxWidth: .infinity, minHeight: 29)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(on ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.08))
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(store.busy)
     }
 }
