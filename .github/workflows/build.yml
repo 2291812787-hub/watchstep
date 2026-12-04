@@ -1,0 +1,87 @@
+name: x3watch-build
+
+# 只在 x3watch 分支推送时编译，不和 WatchStep 的 ci.yml 混在一起。
+on:
+  push:
+    branches: [ x3watch ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        working-directory: x3watch
+        run: xcodegen generate
+
+      - name: 编译
+        id: build
+        continue-on-error: true
+        working-directory: x3watch
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project X3Watch.xcodeproj \
+            -scheme X3Watch \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee /tmp/build.log
+
+      - name: 打包未签名 IPA
+        continue-on-error: true
+        working-directory: x3watch
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project X3Watch.xcodeproj \
+            -scheme X3Watch \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -archivePath /tmp/X3Watch.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee /tmp/archive.log
+          rm -rf /tmp/Payload && mkdir -p /tmp/Payload
+          cp -R /tmp/X3Watch.xcarchive/Products/Applications/X3Watch.app /tmp/Payload/
+          cd /tmp && zip -qry X3Watch.ipa Payload
+          ls -lh /tmp/X3Watch.ipa
+          echo "=== Watch 目录 ==="
+          ls /tmp/Payload/X3Watch.app/Watch 2>/dev/null || echo "（无内嵌 Watch）"
+          plutil -p /tmp/Payload/X3Watch.app/Watch/X3WatchApp.app/Info.plist 2>/dev/null \
+            | grep -E "WKApplication|WKWatchOnly|CFBundleIdentifier|MinimumOSVersion" || echo "（读不到手表 plist）"
+
+      - name: 回报结果
+        if: always()
+        env:
+          ST: ${{ job.status }}
+        run: |
+          mkdir -p /tmp/out
+          {
+            echo "job=x3watch"
+            echo "status=$ST"
+            if [ "$ST" != "success" ]; then
+              echo "--- 编译错误 ---"
+              grep -E "error:" /tmp/build.log /tmp/archive.log 2>/dev/null | sort -u | head -50 || echo "(无日志)"
+              echo "--- 末尾 ---"
+              tail -25 /tmp/build.log 2>/dev/null
+            fi
+            echo "sha=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "ipa_bytes=$(stat -f%z /tmp/X3Watch.ipa 2>/dev/null || echo 0)"
+          } > /tmp/out/report.txt
+          [ -f /tmp/X3Watch.ipa ] && cp /tmp/X3Watch.ipa /tmp/out/X3Watch.ipa
+          cd /tmp/out
+          git init -q -b x3watch-build
+          git config user.email ci@local
+          git config user.name ci
+          git add report.txt X3Watch.ipa 2>/dev/null || git add report.txt
+          git commit -q -m "x3watch ipa $GITHUB_RUN_ID"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:x3watch-build

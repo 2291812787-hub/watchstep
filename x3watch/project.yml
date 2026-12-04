@@ -1,0 +1,102 @@
+# XcodeGen 工程描述 —— 不需要 Mac，CI 上自动生成 .xcodeproj
+#
+# 交付形态：iOS 壳（仅容器）+ watchOS 独立 App + WidgetKit 复杂功能扩展。
+# 三方都不能自定义完整表盘，所以「表盘显示休闲娱乐」是靠复杂功能占系统槽位实现的。
+#
+# 自签路线（免费 Apple ID + iloader）：不启用 App Groups / Push / HealthKit，
+# 一律 CODE_SIGNING_ALLOWED=NO，让 CI 产出未签名 IPA，装机时由 iloader 现签。
+name: X3Watch
+
+options:
+  bundleIdPrefix: top.webchangming
+  deploymentTarget:
+    iOS: "16.0"
+    watchOS: "10.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_IDENTITY: ""
+
+targets:
+  # ---------- iOS 壳 ----------
+  X3Watch:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/X3Ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.x3
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 3×3计时
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        CODE_SIGNING_ALLOWED: NO
+    dependencies:
+      - target: X3WatchApp
+        embed: true
+
+  # ---------- watchOS App ----------
+  X3WatchApp:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Sources/X3Watch
+      - path: Sources/X3Shared
+    dependencies:
+      - target: X3Widget
+        embed: true
+    info:
+      path: Support/X3Watch-Info.plist
+      properties:
+        CFBundleDisplayName: 3×3计时
+        CFBundleName: X3Watch
+        # 版本号必须与宿主 App 完全一致，否则 installd 可能拒绝安装。
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # SwiftUI 单 target 的 watchOS app 必须 WKApplication=true。
+        # 写成 WKWatchKitApp 或漏写都会被判 InvalidWatchKitApp。
+        WKApplication: true
+        WKWatchOnly: false
+        WKCompanionAppBundleIdentifier: top.webchangming.x3
+        # 走公网 HTTPS（Tailscale Funnel），不用局域网，所以不需要
+        # NSLocalNetworkUsageDescription；也绝不加 ATS 例外。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.x3.watchkitapp
+        COMPANION_BUNDLE_ID: top.webchangming.x3
+        SKIP_INSTALL: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+
+  # ---------- 表盘复杂功能 ----------
+  X3Widget:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: Sources/X3Widget
+      - path: Sources/X3Shared
+    info:
+      path: Support/X3Widget-Info.plist
+      properties:
+        CFBundleDisplayName: 3×3 计时
+        # 扩展版本号也必须与父 App 一致。
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.x3.watchkitapp.widget
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
