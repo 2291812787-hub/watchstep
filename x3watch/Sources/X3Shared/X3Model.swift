@@ -120,23 +120,39 @@ enum X3Cache {
 // MARK: - 网络
 
 enum X3Api {
-    private static func makeSession() -> URLSession {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 60
-        // 手表刚被点开时网络接口往往还没起来。false 会让第一次请求立刻以
-        // 「没有网络」失败，而主界面只在出现时刷新一次 —— 之后就永远停在
-        // 缓存上（显示的还是安装那一刻的计时，自己一直走秒）。
-        cfg.waitsForConnectivity = true
+    /// 全局只留一个 session：URLSession 会复用底层的 TLS 连接。
+    ///
+    /// 原来每个请求都新建一个 ephemeral session，等于每次都重新握手。
+    /// 实测（从国内到 Tailscale Funnel）：新建连接握手 1.3~3.4 秒，复用之后
+    /// 只要 0.4 秒。手表上点一下要等两三秒才动，抬手放下表就被系统挂起，
+    /// 请求直接断在半路 —— 这就是「点了好几次都切不过去」的主因。
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 20
+        // 不用 waitsForConnectivity：它会让请求在没有网络时无限期挂着，
+        // 手表上表现为「按下去一点反应都没有」。宁可快速失败再重试。
+        cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpMaximumConnectionsPerHost = 2
+        cfg.httpShouldUsePipelining = true
         return URLSession(configuration: cfg)
+    }()
+
+    /// 提前把连接/握手做起好，让第一次点击不用再等握手。
+    static func warmUp() {
+        var req = URLRequest(url: X3Cfg.watchURL)
+        req.timeoutInterval = 8
+        req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        session.dataTask(with: req) { _, _ in }.resume()
     }
 
     static func snapshot() async throws -> X3Snapshot {
         var req = URLRequest(url: X3Cfg.watchURL)
-        req.timeoutInterval = 15
+        req.timeoutInterval = 8
         req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        let (data, resp) = try await makeSession().data(for: req)
+        let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw X3Error.http(code) }
         guard let snap = try? JSONDecoder().decode(X3Snapshot.self, from: data) else {
@@ -149,10 +165,13 @@ enum X3Api {
     static func act(_ body: [String: Any]) async throws -> Data {
         var req = URLRequest(url: X3Cfg.actURL)
         req.httpMethod = "POST"
-        req.timeoutInterval = 25
+        // 界面已经乐观切过去了，用户不用等这个请求，所以超时给足：
+        // 服务端会把「被 3x3 拒绝」的重试放在自己那边做（本地 adb，几毫秒一次），
+        // 手表只需要成功送达一次就行。原来 8 秒会把它掐在半路。
+        req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await makeSession().data(for: req)
+        let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw X3Error.http(code) }
         // 关键：失败时服务端照样回 200，只在 body 里写 {"ok": false, "msg": ...}。

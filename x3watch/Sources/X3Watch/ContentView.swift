@@ -13,6 +13,19 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 4) {
             header
+            if let ls = store.lastSync, Date().timeIntervalSince(ls) > 45 {
+                // 断网/服务端不通时，顶上那个计时还在自己走秒，会骗人。
+                // 明确写出来「这是 3 分钟前的状态」。
+                HStack(spacing: 1) {
+                    Text("停在")
+                    Text(ls, style: .relative)
+                    Text("前的状态")
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            }
             if let e = store.error, !e.isEmpty {
                 Text(e)
                     .font(.system(size: 10))
@@ -80,7 +93,7 @@ struct ContentView: View {
             LazyVGrid(columns: cols, spacing: 4) {
                 ForEach(scenes) { s in
                     Button {
-                        Task { await store.switchTo(s) }
+                        store.switchTo(s)
                     } label: {
                         Text(s.short)
                             .font(.system(size: 20, weight: .medium, design: .rounded))
