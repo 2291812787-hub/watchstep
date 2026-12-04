@@ -47,7 +47,11 @@ jobs:
             -destination 'generic/platform=iOS' \
             -configuration Release \
             -archivePath /tmp/X3Watch.xcarchive \
+            -jobs 2 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SWIFT_COMPILATION_MODE=incremental \
+            SWIFT_OPTIMIZATION_LEVEL="-Onone" \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             2>&1 | tee /tmp/archive.log
           rm -rf /tmp/Payload && mkdir -p /tmp/Payload
           cp -R /tmp/X3Watch.xcarchive/Products/Applications/X3Watch.app /tmp/Payload/
