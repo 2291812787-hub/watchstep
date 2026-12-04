@@ -58,6 +58,12 @@ struct X3Snapshot: Codable, Hashable {
     static let empty = X3Snapshot(ok: false, now: 0, current: nil,
                                   today_sec: 0, scenes: [])
 
+    /// 只换当前场景，其余照旧。用于「点了就立刻变」的乐观更新。
+    func withCurrent(_ c: X3Current?) -> X3Snapshot {
+        X3Snapshot(ok: true, now: now, current: c,
+                   today_sec: today_sec, scenes: scenes, skew: skew)
+    }
+
     static let placeholder = X3Snapshot(
         ok: true, now: 0,
         current: X3Current(scene_id: "p", name: "休闲娱乐", short: "休",

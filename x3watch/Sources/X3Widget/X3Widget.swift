@@ -6,7 +6,9 @@ import SwiftUI
 // 1. 计时用 Text(_, style: .timer) 交给系统画。秒是系统自己走的，
 //    不唤醒扩展、不占快照预算 —— 所以「计时一直在走」和「15 分钟才刷新」
 //    这两件事可以同时成立，互不冲突。
-// 2. 时间线只给一条，下次刷新放在 15 分钟后。用户明确说过被动刷新 15 分钟够用。
+// 2. 时间线只给一条，下次刷新放在 3 分钟后（兜底）。
+//    真正让表盘立刻跟上的是 App 里的 WidgetCenter.reloadAllTimelines() —— 
+//    用户切了场景，App 主动踢表盘重画，不用等这条定时线。
 //    高频刷新烧光 watchOS 给的每日额度后会退化成系统固定节奏，反而更糟。
 // 3. 数据取不到就退回本地上次缓存，绝不显示 0，也绝不显示错误文字 ——
 //    表盘上的报错比数字旧更让人难受。
@@ -34,7 +36,9 @@ struct X3Provider: TimelineProvider {
                 X3Cache.save(fresh)
                 entry = X3Entry(date: Date(), snap: fresh, failed: false)
             }
-            let next = Date().addingTimeInterval(15 * 60)
+            // 兜底刷新 3 分钟一次。真正让表盘立刻跟上的是 App 侧
+            // WidgetCenter.reloadAllTimelines()，这里只是防止漏触发时长时间停在旧场景。
+            let next = Date().addingTimeInterval(3 * 60)
             completion(Timeline(entries: [entry], policy: .after(next)))
         }
     }
@@ -69,14 +73,12 @@ struct X3WidgetEntryView: View {
     // 大槽：名字 + 计时 + 今天累计
     private var rectangular: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 3) {
-                Text(snap.currentEmoji)
-                    .font(.system(size: 15))
-                Text(snap.currentName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
+            // 只显示名字。名字本身已带场景含义（"餐饮时间"），
+            // 再叠一个 emoji 就成了「餐餐饮时间」，用户看不懂。
+            Text(snap.currentName)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
             if let start = snap.startDate {
                 Text(start, style: .timer)
@@ -113,13 +115,14 @@ struct X3WidgetEntryView: View {
     }
 
     // 单行：名字 + 计时
+    // 同样不叠 emoji，否则会出现「餐餐饮时间」这种重复。
     private var inline: some View {
         Group {
             if let start = snap.startDate {
-                Text("\(snap.currentEmoji) \(snap.currentName) ")
+                Text("\(snap.currentName) ")
                 + Text(start, style: .timer)
             } else {
-                Text("\(snap.currentEmoji) 未在计时")
+                Text("未在计时")
             }
         }
     }
@@ -131,7 +134,8 @@ struct X3WidgetEntryView: View {
             .monospacedDigit()
             .widgetCurvesContent()
             .widgetLabel {
-                Text("\(snap.current?.short ?? "闲") · \(snap.currentName)")
+                // 只放全名。用户明确说过「不要两个都放，丑死了」。
+                Text(snap.currentName)
             }
     }
 
