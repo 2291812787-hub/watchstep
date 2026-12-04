@@ -145,7 +145,7 @@ enum X3Api {
         var req = URLRequest(url: X3Cfg.watchURL)
         req.timeoutInterval = 8
         req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        session.dataTask(with: req) { _, _ in }.resume()
+        session.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     static func snapshot() async throws -> X3Snapshot {
