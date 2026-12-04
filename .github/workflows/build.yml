@@ -76,6 +76,14 @@ jobs:
             echo "sha=$GITHUB_SHA"
             echo "run_id=$GITHUB_RUN_ID"
             echo "ipa_bytes=$(stat -f%z /tmp/X3Watch.ipa 2>/dev/null || echo 0)"
+            # ipa 出不来时 job 仍然是 success（打包步骤 continue-on-error），
+            # 所以必须单独把归档日志带出来，否则完全看不到失败原因。
+            if [ ! -f /tmp/X3Watch.ipa ]; then
+              echo "--- 归档失败详情 ---"
+              grep -E "error:|BUILD FAILED|Archive" /tmp/archive.log 2>/dev/null | sort -u | head -40
+              echo "--- archive.log 末尾 ---"
+              tail -30 /tmp/archive.log 2>/dev/null || echo "(没有 archive.log)"
+            fi
           } > /tmp/out/report.txt
           [ -f /tmp/X3Watch.ipa ] && cp /tmp/X3Watch.ipa /tmp/out/X3Watch.ipa
           cd /tmp/out
