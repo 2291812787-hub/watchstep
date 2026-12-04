@@ -80,9 +80,12 @@ jobs:
             # 所以必须单独把归档日志带出来，否则完全看不到失败原因。
             if [ ! -f /tmp/X3Watch.ipa ]; then
               echo "--- 归档失败详情 ---"
-              grep -E "error:|BUILD FAILED|Archive" /tmp/archive.log 2>/dev/null | sort -u | head -40
-              echo "--- archive.log 末尾 ---"
-              tail -30 /tmp/archive.log 2>/dev/null || echo "(没有 archive.log)"
+              grep -E "^[^ ]+\.swift:[0-9]+:[0-9]+: (error|warning):" /tmp/archive.log 2>/dev/null \
+                | sort -u | head -40
+              grep -E "error:" /tmp/archive.log 2>/dev/null \
+                | grep -vE "\.swift:[0-9]+:[0-9]+:" | sort -u | head -20
+              echo "--- 失败命令 ---"
+              grep -A6 "The following build commands failed" /tmp/archive.log 2>/dev/null | head -20
             fi
           } > /tmp/out/report.txt
           [ -f /tmp/X3Watch.ipa ] && cp /tmp/X3Watch.ipa /tmp/out/X3Watch.ipa
