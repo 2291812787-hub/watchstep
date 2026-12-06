@@ -1,0 +1,9 @@
+name: probe
+on:
+  push:
+    branches: [wanxin-probe2]
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
