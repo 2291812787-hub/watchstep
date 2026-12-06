@@ -10,64 +10,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
-        run: |
-          xcodebuild -version
-          xcrun --sdk watchos --show-sdk-version
-          xcrun simctl list devices available | grep -i "watch" | head -10
+        run: xcodebuild -version
       - name: Build watch app
+        continue-on-error: true
         run: |
-          set -o pipefail
           cd wanxin
           xcodebuild -project OpiConnect.xcodeproj -scheme "OpiConnect Watch App" \
             -destination 'generic/platform=watchOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee /tmp/build-watch.log | grep -E "error:|warning: .*deprecat|BUILD" | head -80 || true
+            build > /tmp/build-watch.log 2>&1 || true
       - name: Build iOS app
-        if: always()
+        continue-on-error: true
         run: |
-          set -o pipefail
           cd wanxin
           xcodebuild -project OpiConnect.xcodeproj -scheme OpiConnect \
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee /tmp/build-ios.log | grep -E "error:|BUILD" | head -80 || true
+            build > /tmp/build-ios.log 2>&1 || true
       - name: Test
-        if: always()
         continue-on-error: true
         run: |
-          set -o pipefail
           cd wanxin
-          DEV=$(xcrun simctl list devices available | grep -oE "Apple Watch [A-Za-z0-9 ]+\([0-9]+mm\)" | head -1)
-          echo "device: $DEV"
+          UDID=$(xcrun simctl list devices available | grep -E 'Apple Watch .* \([0-9A-F-]{36}\)' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "udid=$UDID"
           xcodebuild -project OpiConnect.xcodeproj -scheme "OpiConnect Watch App" \
-            -destination "platform=watchOS Simulator,name=$DEV" \
+            -destination "platform=watchOS Simulator,id=$UDID" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            test 2>&1 | tee /tmp/test.log | grep -E "error:|Test Case.*(passed|failed)|Executed|TEST" | head -100 || true
+            test > /tmp/test.log 2>&1 || true
       - name: Report
         if: always()
         run: |
           {
-            echo "== xcode =="
-            xcodebuild -version
-            echo "== watch build errors =="
-            grep -E "error:" /tmp/build-watch.log | sort -u | head -80
-            echo "== watch build result =="
-            grep -E "^\*\* BUILD" /tmp/build-watch.log | tail -2
-            echo "== ios build errors =="
-            grep -E "error:" /tmp/build-ios.log | sort -u | head -80
-            echo "== ios build result =="
-            grep -E "^\*\* BUILD" /tmp/build-ios.log | tail -2
+            echo "== watch build =="
+            grep -E '\*\* BUILD (SUCCEEDED|FAILED) \*\*' /tmp/build-watch.log | tail -1
+            grep -E 'error:' /tmp/build-watch.log | head -20
+            echo "== ios build =="
+            grep -E '\*\* BUILD (SUCCEEDED|FAILED) \*\*' /tmp/build-ios.log | tail -1
+            grep -E 'error:' /tmp/build-ios.log | head -20
             echo "== tests =="
-            grep -E "error:|Executed|Test Case.*failed" /tmp/test.log 2>/dev/null | head -60
-            grep -E "^\*\* TEST" /tmp/test.log 2>/dev/null | tail -2
+            grep -E 'Test Suite .* (passed|failed) at|Executed [0-9]+ test|\*\* TEST' /tmp/test.log | head -30
+            grep -E 'error:' /tmp/test.log | head -20
           } > report.txt
-          cp /tmp/build-watch.log build-watch.log 2>/dev/null || echo missing > build-watch.log
-          cp /tmp/build-ios.log build-ios.log 2>/dev/null || echo missing > build-ios.log
-          cp /tmp/test.log test.log 2>/dev/null || echo missing > test.log
+          cp /tmp/build-watch.log /tmp/build-ios.log /tmp/test.log . 2>/dev/null || true
           git config user.email ci@local
           git config user.name ci
-          git checkout --orphan rpt 2>/dev/null || true
-          git rm -rf --cached . >/dev/null 2>&1 || true
-          git add -f report.txt build-watch.log build-ios.log test.log
-          git commit -m report || true
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:wanxin-report
+          git checkout -B wanxin-report
+          git add -A
+          git commit -qm "report"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" wanxin-report
