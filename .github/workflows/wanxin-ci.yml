@@ -39,7 +39,7 @@ jobs:
           cd wanxin
           DEV=$(xcrun simctl list devices available | grep -oE "Apple Watch [A-Za-z0-9 ]+\([0-9]+mm\)" | head -1)
           echo "device: $DEV"
-          xcodebuild -project OpiConnect.xcodeproj -scheme OpiConnect \
+          xcodebuild -project OpiConnect.xcodeproj -scheme "OpiConnect Watch App" \
             -destination "platform=watchOS Simulator,name=$DEV" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             test 2>&1 | tee /tmp/test.log | grep -E "error:|Test Case.*(passed|failed)|Executed|TEST" | head -100 || true
