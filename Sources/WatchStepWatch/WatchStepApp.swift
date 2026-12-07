@@ -35,7 +35,11 @@ final class NudgePresenter: NSObject, UNUserNotificationCenterDelegate {
         // 它以为这一轮没催过，几十秒后又补一条，用户就看到两条数字不一样的提醒。
         // 在呈现的当下补记一笔，把这条漏洞从根上堵掉。
         WatchEngine.shared.notePresented(notification.request.identifier)
-        completionHandler([.alert, .sound])
+        // App 就在前台：**不响**、不弹横幅。
+        // watchOS 前台给 .alert 并不会真的显示任何界面（只有 iOS 才有横幅），
+        // 结果就是「没弹窗、光听见滴滴滴滴」。这里只让它静音落进通知中心，
+        // 屏幕上由 App 自己的提醒列表展示。
+        completionHandler([.list])
     }
 }
 

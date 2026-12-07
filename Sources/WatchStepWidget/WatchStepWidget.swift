@@ -370,14 +370,75 @@ struct ComplicationView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: 小圆圈（只当入口用）
+    // MARK: 小圆圈（倒计时 + 步数进度环）
 
+    /// 用户要的是：**里圈显示这一轮还剩多久，外圈显示步数走了多少**。
+    /// 原来这里是一个 Gauge + `figure.walk` 小人图标，信息量为零 ——
+    /// 抬手腕看到一个人，还得点进去才知道剩几分钟。
+    ///
+    /// 不用 Gauge 的原因：accessoryCircularCapacity 只能放一个 currentValueLabel，
+    /// 字号/行数由系统决定，塞不进「29:59 + 步数」两层信息；
+    /// 而且系统会把 Gauge 的填充强制画成单色。所以自己画两个 Circle。
     private var circular: some View {
-        Gauge(value: progress) {
-            Image(systemName: "figure.walk")
+        ZStack {
+            // 外层轨道
+            Circle()
+                .stroke(Color.white.opacity(0.22), lineWidth: 4)
+
+            // 步数进度：从 12 点方向顺时针长。trim 到 0.001 起步，
+            // 免得分段过长时 lineCap:.round 在 0 处还画出一个圆点。
+            Circle()
+                .trim(from: 0, to: max(0.001, progress))
+                .stroke(tint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+
+            circleLabel
         }
-        .gaugeStyle(.accessoryCircularCapacity)
-        .tint(tint)
+        .padding(1)
+    }
+
+    /// 圈里那行字。
+    ///
+    /// 倒计时**必须**用 Text(_, style: .timer)：
+    /// 自己算分钟数的话，entry 老化期间一直是错的（表盘 15 分钟才来问一次，
+    /// "30 分"会卡到只剩 15 分才跳一下）。系统的计时器渲染器是按真实时间画的，
+    /// entry 再老也不走样，而且不唤醒 App、不预生成条目、不额外耗电。
+    /// 代价是会带秒（29:59），换来的是「一直准」和「看着在走」。
+    @ViewBuilder
+    private var circleLabel: some View {
+        if disabled {
+            Text("关")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+        } else if paused {
+            Text("停")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.orange)
+        } else if reached {
+            VStack(spacing: -2) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.green)
+                Text("满")
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.green)
+            }
+        } else if let deadline {
+            // 到点之前倒数，到点之后计时器继续往上走 —— 逾期的红字
+            // 就是「该站起来了」最直接的表达，也顺便说明表盘还活着。
+            Text(deadline, style: .timer)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(overdue ? Color.red : Color.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .padding(.horizontal, 7)
+        } else {
+            // 还没锚点（没开过 App / 共享快照丢了）
+            Text("—")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

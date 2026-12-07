@@ -45,6 +45,14 @@ final class NotificationPlanner {
     /// 一次最多排几条。系统上限是 64，留 2 个给接力（repeats）和测试通知。
     static let maxSlots = 62
 
+    /// 相邻两条定时提醒的最小间隔。防止「一堆过点的槽位全挤在 1 秒内投递」，
+    /// 变成进 App 就滴滴滴滴响个不停。
+    static let chainMinSpacing: TimeInterval = 25
+
+    /// 过点超过这么多秒的槽位直接丢弃：该催的由引擎 fireNow 负责（它自带节流），
+    /// 补一排陈旧的定时器没有任何意义，只会制造连珠炮。
+    static let chainStaleAfter: TimeInterval = 90
+
     private let center = UNUserNotificationCenter.current()
 
     /// 当前排进系统的那条链，按触发时刻升序。
@@ -181,6 +189,8 @@ final class NotificationPlanner {
         // （挂起时机由系统决定，App 管不了），系统里就一条都不剩，而 App 已经死了、
         // 没人能补回来。这正是「活着好好的，过一阵就哑了」的机制。
         var fresh: [(id: String, fireAt: Date)] = []
+        // 已经排好的实际投递时刻，用来强制最小间隔（防连珠炮）
+        var scheduled: [Date] = []
 
         for (i, fire) in want.enumerated() {
             let id = Self.chainID(i)
@@ -194,11 +204,27 @@ final class NotificationPlanner {
             // 照样算得进去，但到点系统不投递 —— 正是「排了 12 条，一条都不响」。
             // 默认 .active 就能弹横幅 + 响铃 + 震动，不需要任何额外权限。
 
-            let delay = max(1, fire.timeIntervalSince(now))
+            // ★ 2026-12-07 修「一进 App 就滴滴滴滴响个不停」：
+            // 旧代码是 delay = max(1, …)。只要 App 睡了一阵子，链里一堆槽位
+            // 全成了「已经过点」，于是**全部挤在 1 秒内一起投递** —— 一次几十条，
+            // 前台又只出声不弹窗，听感就是连珠炮。
+            // 现在：过点超过 90 秒的槽位直接丢掉（真该催的由引擎 fireNow 负责，
+            // 它自带节流）；剩下的强制彼此至少隔 25 秒，绝不允许同一秒堆两条。
+            let lateness = now.timeIntervalSince(fire)
+            if lateness > 90 { continue }
+
+            var fireAt = fire
+            if fireAt.timeIntervalSince(now) < 1 { fireAt = now.addingTimeInterval(1) }
+            if let prev = scheduled.last {
+                let floor = prev.addingTimeInterval(Self.chainMinSpacing)
+                if fireAt < floor { fireAt = floor }
+            }
+            let delay = max(1, fireAt.timeIntervalSince(now))
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
             let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
             center.add(request, withCompletionHandler: nil)
-            fresh.append((id, fire))
+            scheduled.append(fireAt)
+            fresh.append((id, fireAt))
         }
 
         // 新链比旧链短时，把多出来的槽位撤掉。id 是 0..maxSlots-1 连续编号，
