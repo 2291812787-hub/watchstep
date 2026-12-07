@@ -32,12 +32,53 @@ struct SharedSnapshot: Codable {
     var pausedUntil: Date?
     var updatedAt: Date
 
-    /// 候选组名，按可能性排序。第一个是 iloader 实测注入的那个。
-    static let groupIDs: [String] = [
+    /// 历史安装留下的组名（免费团队 / 开发签名 / 早期 iloader），兜底用。
+    private static let legacyGroupIDs: [String] = [
         "group.top.webchangming.step.34AQFYMZ25",
         "group.top.webchangming.step.watchkitapp",
         "group.top.webchangming.step",
     ]
+
+    /// 取 bundle id 末段的团队 ID（10 位大写字母/数字），不是就不算。
+    private static func teamID(in bundleID: String) -> String? {
+        guard let last = bundleID.split(separator: ".").last.map(String.init) else { return nil }
+        guard last.count == 10 else { return nil }
+        return last.allSatisfy { $0.isUppercase || $0.isNumber } ? last : nil
+    }
+
+    /// 候选组名，按可能性排序。
+    ///
+    /// iloader / isideload 每次安装都用**它自己的**团队重签，并把团队 ID 追加到
+    /// bundle id 后面（实测：`top.webchangming.step` → `top.webchangming.step.M9J47QVZX7`），
+    /// 于是注入的 App Group 也跟着变成 `group.top.webchangming.step.M9J47QVZX7`。
+    /// 2026-12-07 装机实测：`apps list` 里只登记了这一个组，写死的那三个全都拿不到容器。
+    ///
+    /// 团队后缀会随安装方式变（付费团队 / 免费团队 / 换账号），所以不能写死；
+    /// 这里从自身 bundle id 反推，主 App 和表盘扩展算出来的第一个名字完全一致。
+    static let groupIDs: [String] = {
+        var ids: [String] = []
+        let bid = Bundle.main.bundleIdentifier ?? ""
+        if !bid.isEmpty {
+            // 主 App：group.<完整 bundle id> 通常就是 iloader 注入的那个
+            ids.append("group." + bid)
+        }
+        // 扩展的 bundle id 带 .watchkitapp / .widget 尾巴，逐层剥掉再拼
+        var base = bid
+        for suffix in [".watchkitapp.widget", ".watchkitapp", ".widget"] {
+            guard base.hasSuffix(suffix) else { continue }
+            base = String(base.dropLast(suffix.count))
+            ids.append("group." + base)
+        }
+        // 再剥 10 位团队 ID 尾巴，同时保留「去后缀 + 团队」的形式
+        if let team = teamID(in: base) {
+            let stripped = String(base.dropLast(team.count + 1))
+            ids.append("group." + stripped + "." + team)
+            ids.append("group." + stripped)
+        }
+        ids += legacyGroupIDs
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }()
 
     private static let key = "ws.snapshot.v1"
 
