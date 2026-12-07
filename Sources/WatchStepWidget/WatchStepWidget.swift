@@ -366,6 +366,13 @@ struct ComplicationView: View {
             .frame(height: 5)
 
             subline
+
+            if let s = entry.snapshot?.sleepMin, s > 0 {
+                Text("睡眠 \(s / 60)h\(s % 60)m")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

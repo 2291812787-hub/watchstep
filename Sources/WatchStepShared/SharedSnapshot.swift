@@ -32,6 +32,10 @@ struct SharedSnapshot: Codable {
     var pausedUntil: Date?
     var updatedAt: Date
 
+    // 睡眠：由服务器 /sleep 拉取后缓存进快照，Sideload 包拿不到 HealthKit，所以不读本机健康库
+    var sleepMin: Int?
+    var sleepDay: String?
+
     /// 历史安装留下的组名（免费团队 / 开发签名 / 早期 iloader），兜底用。
     private static let legacyGroupIDs: [String] = [
         "group.top.webchangming.step.34AQFYMZ25",
@@ -84,7 +88,9 @@ struct SharedSnapshot: Codable {
 
     /// 主 App 每轮 tick 调一次。开销是几次 JSON 编码，可以忽略。
     static func publish(anchor: Date?, target: Int, window: Int,
-                        roundSteps: Int, enabled: Bool, pausedUntil: Date?) {
+                        roundSteps: Int, enabled: Bool, pausedUntil: Date?,
+                        sleepMin: Int? = nil, sleepDay: String? = nil) {
+        let prev = load()
         let s = SharedSnapshot(
             anchor: anchor,
             targetSteps: target,
@@ -92,7 +98,9 @@ struct SharedSnapshot: Codable {
             roundSteps: roundSteps,
             enabled: enabled,
             pausedUntil: pausedUntil,
-            updatedAt: Date()
+            updatedAt: Date(),
+            sleepMin: sleepMin ?? prev?.sleepMin,
+            sleepDay: sleepDay ?? prev?.sleepDay
         )
         guard let data = try? JSONEncoder().encode(s) else { return }
         for g in groupIDs {
@@ -100,6 +108,19 @@ struct SharedSnapshot: Codable {
             d.set(data, forKey: key)
             d.synchronize()
         }
+    }
+
+    /// 只更新睡眠字段，其余字段沿用当前快照（没有快照就用默认值起一份）
+    static func setSleep(minutes: Int, day: String) {
+        let prev = load()
+        publish(anchor: prev?.anchor,
+                target: prev?.targetSteps ?? 200,
+                window: prev?.windowMinutes ?? 30,
+                roundSteps: prev?.roundSteps ?? 200,
+                enabled: prev?.enabled ?? true,
+                pausedUntil: prev?.pausedUntil,
+                sleepMin: minutes,
+                sleepDay: day)
     }
 
     static func load() -> SharedSnapshot? {

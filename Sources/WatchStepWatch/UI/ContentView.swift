@@ -26,6 +26,12 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
+            if let s = engine.sleepMinutes, s > 0 {
+                Text("昨夜睡眠 \(s / 60) 小时 \(s % 60) 分")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
             HStack(spacing: 8) {
                 Button {
                     engine.tick(force: true)

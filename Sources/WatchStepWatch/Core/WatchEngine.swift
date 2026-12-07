@@ -32,6 +32,8 @@ final class WatchEngine: ObservableObject {
     @Published private(set) var notificationAuth: String = "未询问"
     @Published private(set) var stepCountingAvailable: Bool = StepReader.shared.isAvailable
     @Published private(set) var lastError: String = ""
+    /// 昨夜睡眠分钟数（服务器 /sleep，来自 iPhone 快捷指令推的 Health 数据）
+    @Published private(set) var sleepMinutes: Int? = SharedSnapshot.load()?.sleepMin
 
     /// 此刻为什么没在催（充电/摘下/低电/时段外）。nil = 一切正常。
     @Published private(set) var quiet: QuietReason?
@@ -85,6 +87,10 @@ final class WatchEngine: ObservableObject {
         }
         startTicker()
         WatchBackgroundScheduler.shared.reschedule()
+        SleepSync.refresh { [weak self] m in
+            guard let self, let m else { return }
+            DispatchQueue.main.async { self.sleepMinutes = m }
+        }
         tick(force: true)
     }
 
