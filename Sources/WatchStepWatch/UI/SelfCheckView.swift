@@ -115,6 +115,22 @@ struct SelfCheckView: View {
                     .foregroundStyle(engine.pendingNotifications > 0 ? .green : .orange)
                     .fixedSize(horizontal: false, vertical: true)
 
+                Text("睡眠（手表直读）")
+                    .font(.system(size: 13, weight: .bold))
+
+                Text(engine.healthSleepStatus)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(engine.healthSleepStatus.contains("已上传") ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("重新读健康并上传") {
+                    HealthSleep.shared.tick(force: true) { s in
+                        DispatchQueue.main.async { engine.setHealthSleepStatus(s) }
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.green)
+
                 Button("重新请求通知授权") { engine.requestNotificationAuth() }
                     .font(.system(size: 11))
                     .foregroundStyle(.yellow)

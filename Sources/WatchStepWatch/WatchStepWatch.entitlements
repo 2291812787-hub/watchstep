@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  手表端由内到外的第 2 层（WatchStepWatch.app）。
+  这一层的描述文件 WatchStepWatchDev / WatchStepWatchAdHoc 实测含
+  com.apple.developer.healthkit = true，所以这份 entitlements 是真能签进去的。
+
+  zsign 顺序：WatchStepWidget.appex → WatchStepWatch.app → WatchStep.app，
+  每层用自己描述文件里的 Entitlements 导出的 plist，不要用这一份统一套。
+  这里只作为「该层应该长什么样」的说明与兜底。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.healthkit</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.top.webchangming.step</string>
+	</array>
+</dict>
+</plist>

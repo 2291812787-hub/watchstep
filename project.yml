@@ -1,5 +1,5 @@
 # XcodeGen 工程描述 —— 不需要 Mac，CI 上自动生成 .xcodeproj
-# 关键：默认配置**不要求任何付费能力**（无 Push、无 HealthKit、无 App Groups），
+# 关键：CI 出的是**无签名包**，所有权限由本地 zsign 按苹果下发的描述文件补，
 # 所以可以用免费 Apple ID + iLoader 自签，7 天重刷一次即可。
 name: WatchStep
 
@@ -18,8 +18,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "4.22"
-    CURRENT_PROJECT_VERSION: "52"
+    MARKETING_VERSION: "4.23"
+    CURRENT_PROJECT_VERSION: "53"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
@@ -84,6 +84,8 @@ targets:
         WKBackgroundModes:
           - self-care
         NSMotionUsageDescription: 读取步数，用于判断你这两天有没有走动。
+        # 手表自己读睡眠必须声明这一条，否则 requestAuthorization 立刻失败。
+        NSHealthShareUsageDescription: 读取「健康」里的睡眠分段，自动同步到你的步数服务器。
         NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器，把每天走的步数传上去。
         # 【4.15 关键修复】必须声明 NSLocalNetworkUsageDescription。
         #

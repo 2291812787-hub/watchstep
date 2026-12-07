@@ -34,6 +34,8 @@ final class WatchEngine: ObservableObject {
     @Published private(set) var lastError: String = ""
     /// 昨夜睡眠分钟数（服务器 /sleep，来自 iPhone 快捷指令推的 Health 数据）
     @Published private(set) var sleepMinutes: Int? = SharedSnapshot.load()?.sleepMin
+    /// 手表自己读 HealthKit 的进度/结果（自检页显示，验收用）
+    @Published private(set) var healthSleepStatus: String = HealthSleep.shared.statusLine()
 
     /// 此刻为什么没在催（充电/摘下/低电/时段外）。nil = 一切正常。
     @Published private(set) var quiet: QuietReason?
@@ -91,7 +93,17 @@ final class WatchEngine: ObservableObject {
             guard let self, let m else { return }
             DispatchQueue.main.async { self.sleepMinutes = m }
         }
+        // 手表自己去 HealthKit 读睡眠并上传 —— 手机不参与。
+        // 进前台第一次必定真读（force），之后跟 tick 一起按 30 分钟节流。
+        HealthSleep.shared.tick(force: true) { [weak self] s in
+            DispatchQueue.main.async { self?.healthSleepStatus = s }
+        }
         tick(force: true)
+    }
+
+    /// 自检页手动重读时把结果贴回来（HealthSleep 的回调在主线程之外）
+    func setHealthSleepStatus(_ s: String) {
+        healthSleepStatus = s
     }
 
     /// 前台定时器：每 30 秒看一眼。真正的步数查询有缓存，不会打爆数据库。
@@ -139,6 +151,12 @@ final class WatchEngine: ObservableObject {
         // 服务器上看起来像「App 死了」，其实是自己把数据口关上了。
         // tickIfNeeded 自带「每个时点只发一次」的判据，多调几次是免费的。
         StepsUploader.shared.tickIfNeeded(now: Date())
+
+        // 睡眠也一样：到点自己读 HealthKit 自己传。自带 30 分钟节流，
+        // 失败不排队 —— 数据在 HealthKit 里，下一轮重读重发。
+        HealthSleep.shared.tick(force: false) { [weak self] s in
+            DispatchQueue.main.async { self?.healthSleepStatus = s }
+        }
 
         // ---- 后台节流 ----
         //

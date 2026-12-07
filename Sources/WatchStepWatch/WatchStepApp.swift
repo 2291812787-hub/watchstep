@@ -55,6 +55,11 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
 
     func applicationDidBecomeActive() {
         // 无条件对账：从挂起回来时，内存和现实可能已经不一致
+        // 用户抬腕点进来的这一刻，就是「今天该上传了」的信号 —— 直接强制读一次，
+        // 不受 30 分钟节流限制。读的是最近 3 晚的睡眠分段，很便宜。
+        HealthSleep.shared.tick(force: true) { s in
+            DispatchQueue.main.async { WatchEngine.shared.setHealthSleepStatus(s) }
+        }
         WatchEngine.shared.tick(force: true)
     }
 

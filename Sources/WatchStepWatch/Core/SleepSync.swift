@@ -1,8 +1,8 @@
 import Foundation
 
-/// 睡眠同步：服务器侧的睡眠数据来自 iPhone 快捷指令推送的「健康」睡眠。
-/// Sideload 包拿不到 HealthKit entitlement（iLoader 用自己的个人团队重签），
-/// 所以手表本地读不到睡眠，只能从这里拉当天结果，塞进共享快照给界面和小组件用。
+/// 睡眠同步：把服务器当天的睡眠结果拉回来，塞进共享快照给界面和小组件用。
+/// 4.23 起手表已能自己读 HealthKit 并上传（见 HealthSleep.swift），
+/// 这里保留是因为：① 首屏要立刻有数（本地查询有延迟）② 兼容历史数据。
 enum SleepSync {
     static let endpoint = "https://watch.webchangming.top/sleep"
     static let token = "c7bb1f13a7b29c53e81836d66a6afded"
