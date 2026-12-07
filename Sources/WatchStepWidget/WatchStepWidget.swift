@@ -72,10 +72,26 @@ struct Provider: TimelineProvider {
             // 放一条 date == deadline 的 entry，系统到点自动切过去，
             // 那条的子行是「该动了」，不依赖 App 是否还活着。
             var entries = [Entry(date: now, snapshot: used, roundSteps: steps)]
+
+            // 每分钟切一条 entry —— 圆形中间显示的是「还剩几分钟」，
+            // 30 → 29 → … 让时间线自己跳，不需要任何实时刷新。
+            // 以前这里用的是 Text(_, style: .timer)，系统每秒重绘一次，
+            // 直径 40 点的小圆圈根本放不下秒；而且手表上每秒重绘很费电。
+            if let d = deadlineOf(used), d > now {
+                var t = now.addingTimeInterval(60)
+                var planned = 0
+                while t < d && planned < 240 {
+                    entries.append(Entry(date: t, snapshot: used, roundSteps: steps))
+                    t = t.addingTimeInterval(60)
+                    planned += 1
+                }
+            }
+
             if let d = deadlineOf(used), d > now {
                 entries.append(Entry(date: d, snapshot: used, roundSteps: steps))
                 entries.append(Entry(date: d.addingTimeInterval(1), snapshot: used, roundSteps: steps))
             }
+            entries.sort { $0.date < $1.date }
             // 兜底节奏：这是「系统下次来问扩展」的时间，属于**要花预算**的动作，
             // 和 App 侧的 reloadTimelines 抢同一份配额。
             //
@@ -239,6 +255,14 @@ struct ComplicationView: View {
     private var deadline: Date? {
         guard let snap = entry.snapshot, let anchor = snap.anchor else { return nil }
         return anchor.addingTimeInterval(TimeInterval(snap.windowMinutes * 60))
+    }
+
+    /// 距本轮结束还剩几分钟（向上取整：30 → 29 → … → 0）。
+    /// 圆形组件中间就放这个数字，不放秒、不放步数。
+    private var minutesLeft: Int? {
+        guard let deadline, !paused else { return nil }
+        let secs = deadline.timeIntervalSince(entry.date)
+        return max(0, Int(ceil(secs / 60)))
     }
 
     private var reached: Bool { (steps ?? 0) >= target }
@@ -430,16 +454,36 @@ struct ComplicationView: View {
                     .font(.system(size: 9, weight: .semibold, design: .rounded))
                     .foregroundStyle(.green)
             }
-        } else if let deadline {
-            // 到点之前倒数，到点之后计时器继续往上走 —— 逾期的红字
-            // 就是「该站起来了」最直接的表达，也顺便说明表盘还活着。
-            Text(deadline, style: .timer)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(overdue ? Color.red : Color.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .padding(.horizontal, 7)
+        } else if let m = minutesLeft {
+            // 中间就放剩余分钟数：30、29、28 …… 不放秒。
+            // 40pt 的圈里塞走秒倒计时会挤成一团；每分钟靠时间线换一条
+            // entry 跳一次数字，不写任何实时刷新。
+            VStack(spacing: -1) {
+                Text("\(m)")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(m == 0 ? Color.red : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.42)
+                Text("分")
+                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(m == 0 ? Color.red.opacity(0.8) : Color.secondary)
+            }
+            .padding(.horizontal, 3)
+        } else if let r = remaining {
+            // 没有结束时间（没设目标或已停用）时退回显示还差多少步。
+            VStack(spacing: 0) {
+                Text("\(r)")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(overdue ? Color.red : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.42)
+                Text("步")
+                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(overdue ? Color.red.opacity(0.8) : Color.secondary)
+            }
+            .padding(.horizontal, 3)
         } else {
             // 还没锚点（没开过 App / 共享快照丢了）
             Text("—")

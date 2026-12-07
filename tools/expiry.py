@@ -17,7 +17,7 @@ import sys
 PYM = (r"C:\Users\Administrator\AppData\Local\Programs\Python\Python312"
        r"\Scripts\pymobiledevice3.exe")
 EXP_RX = re.compile(r'"ExpirationDate":\s*"?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
-NAME_KEY = '"Name": "iOS Team Provisioning Profile: top.webchangming.watchstep'
+NAME_KEY = '"Name": "iOS Team Provisioning Profile: top.webchangming.'
 
 
 def main():
