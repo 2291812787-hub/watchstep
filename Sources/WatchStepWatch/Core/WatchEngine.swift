@@ -9,6 +9,10 @@ import WidgetKit
 final class WatchEngine: ObservableObject {
     static let shared = WatchEngine()
 
+    /// 催命提醒只走服务器远程推送（APNs + 通知扩展现查步数）。
+    /// 纯手表侧载包收不到 APNs 的那台就靠本地链，所以留开关。
+    static let remoteNudgeOnly = true
+
     // MARK: - 对外状态
 
     @Published private(set) var config: Config
@@ -715,15 +719,18 @@ final class WatchEngine: ObservableObject {
         // 只发一条：id 与兜底通知相同，正文由 NudgeText 统一生成。
         // 以前这里另用"ws.now.<时间戳>"的 id，于是"该走了"和预排的"该走走了"
         // 会几乎同时冒出来两条，还各说一半 —— 现在物理上不可能了。
-        NotificationPlanner.shared.fireNow(
-            body: NudgeText.reminder(
-                targetSteps: cfg.targetSteps,
-                steps: steps,
-                sittingMinutes: Int(now.timeIntervalSince(anchor) / 60),
-                tickMinutes: cfg.tickMinutes
-            ),
-            now: now
-        )
+        // 远程推送模式下，App 在前台时不弹本地通知（APNs 那条会来），只留触感。
+        if !Self.remoteNudgeOnly {
+            NotificationPlanner.shared.fireNow(
+                body: NudgeText.reminder(
+                    targetSteps: cfg.targetSteps,
+                    steps: steps,
+                    sittingMinutes: Int(now.timeIntervalSince(anchor) / 60),
+                    tickMinutes: cfg.tickMinutes
+                ),
+                now: now
+            )
+        }
         return true
     }
 
@@ -846,7 +853,7 @@ final class WatchEngine: ObservableObject {
         let coverage = step * Double(NotificationPlanner.maxSlots)
         if now >= deadline {
             if cfg.isActive(at: now.addingTimeInterval(3600)), coverage < 7200 {
-                if !NotificationPlanner.shared.relayArmed {
+                if !Self.remoteNudgeOnly, !NotificationPlanner.shared.relayArmed {
                     let body = NudgeText.relayFrozen(tickMinutes: Int(step / 60))
                     NotificationPlanner.shared.armRelay(
                         interval: step,
@@ -947,7 +954,7 @@ final class WatchEngine: ObservableObject {
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
-        let changed = NotificationPlanner.shared.replaceChain(fires, now: now) { fire in
+        let changed = NotificationPlanner.shared.replaceChain(Self.remoteNudgeOnly ? [] : fires, now: now) { fire in
             // 近处带数字、远处不带 —— 见函数末尾那段说明。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
                 return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
