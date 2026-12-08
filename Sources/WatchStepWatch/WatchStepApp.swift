@@ -94,8 +94,7 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
             DiagUpload.ping("NOTIF_AUTH", extra: [
                 "status": "\(s.authorizationStatus.rawValue)",
                 "alert": "\(s.alertSetting.rawValue)",
-                "sound": "\(s.soundSetting.rawValue)",
-                "badge": "\(s.badgeSetting.rawValue)"
+                "sound": "\(s.soundSetting.rawValue)"
             ])
         }
     }
