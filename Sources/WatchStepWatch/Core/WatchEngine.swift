@@ -62,6 +62,13 @@ final class WatchEngine: ObservableObject {
     /// 那段时间多花电，其余时间照旧。
     static let nudgeTickFloor: TimeInterval = 20
 
+    /// 每一轮最多催这么几次，之后就闭嘴等下一轮。
+    ///
+    /// 通知正文是排程那一刻冻住的：表睡着的时候，App 没法在它弹出来前改写它。
+    /// 与其每 3 分钟重复一条同样的内容，不如催三次就停。
+    static let maxTicksPerRound = 3
+
+
     /// 只有落在这么久以内的槽位才允许带精确数字。
     /// 更远的槽位写进去就冻结，等它弹出来时数字早就错了 —— 宁可不说数字。
     static let liveTextWindow: TimeInterval = 30 * 60
@@ -878,8 +885,21 @@ final class WatchEngine: ObservableObject {
         // 那个截断和旧的 maxSlots = 24 配套，改大之后忘了同步，于是设 30 分钟窗口时
         // first（30 分钟后）已经落在截断之外 → fires 为空 → 兜底成「只排 1 条」，
         // 响完系统里就空了，App 不醒就再也不响。用户看到的「只响一两条就没了」就是它。
+        //
+        // 但一轮里催太多次也没意义：正文是冻结的，催到第 8 次内容和第 1 次一模一样。
+        // 所以一轮催够 maxTicksPerRound 次就直接跳到下一轮起点，省得刷屏。
+        var roundStart = deadline
+        var ticksInRound = 0
         while fires.count < NotificationPlanner.maxSlots {
             if !cfg.isActive(at: t) { break }
+            if ticksInRound >= Self.maxTicksPerRound {
+                roundStart = roundStart.addingTimeInterval(cfg.window)
+                // 不能把 t 退到过去，否则会一口气排一串"立刻响"的槽位
+                t = Swift.max(roundStart, now.addingTimeInterval(step))
+                roundStart = Swift.max(roundStart, t)
+                ticksInRound = 0
+                continue
+            }
             // 宽容 1 秒：tick 比 deadline 晚几百毫秒才跑，紧贴 deadline 的那个点
             // 会被判成"已过去"而丢掉 —— 设 5 分钟就变成 6 分钟才响（老毛病）。
             // 留着它、交给下面的 max(1, …) 变成"1 秒后响"才是对的。
@@ -887,6 +907,7 @@ final class WatchEngine: ObservableObject {
                 // 刚催过就别再排紧挨着的那个点，否则等于同一分钟里两条。
                 if lastNudge == nil || Swift.abs(t.timeIntervalSince(lastNudge!)) >= gap {
                     fires.append(t)
+                    ticksInRound += 1
                 }
             }
             t = t.addingTimeInterval(step)
@@ -933,19 +954,13 @@ final class WatchEngine: ObservableObject {
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
-        let changed = NotificationPlanner.shared.replaceChain(fires, now: now) { fire in
-            // 近处带数字、远处不带 —— 见函数末尾那段说明。
-            if fire.timeIntervalSince(now) > Self.liveTextWindow {
-                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
-                                             tickMinutes: cfg.tickMinutes)
-            }
-            return NudgeText.reminder(
-                targetSteps: cfg.targetSteps,
-                steps: steps,
-                sittingMinutes: Int(fire.timeIntervalSince(anchor) / 60),
-                tickMinutes: cfg.tickMinutes,
-                approximate: true          // 步数是排程时的快照，醒来会重写
-            )
+        let changed = NotificationPlanner.shared.replaceChain(fires, now: now) { _ in
+            // 通知正文在排进去那一刻就冻住了。表睡着的时候，没有任何办法
+            // 在它弹出来之前把新步数写进去 —— 所以排程通知里一律不写数字。
+            // 写完再走几步，那句话就变成假话；不如只说动作，不报进度。
+            // 准确数字在 App 里（点一下或双指互点进来），那里是现场查的。
+            NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
+                                  tickMinutes: cfg.tickMinutes)
         }
 
         pendingNotifications = NotificationPlanner.shared.chainCount
