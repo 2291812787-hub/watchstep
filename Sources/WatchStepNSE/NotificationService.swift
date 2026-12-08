@@ -30,6 +30,16 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         let target = Int(Self.number(info["target"])?.doubleValue ?? 150)
+
+        // 服务器这条已经到了 —— 把本地「备胎」里同刻还挂着的那条撤掉。
+        //
+        // 本地链（WatchEngine.chainGrace）永远比推送晚 40 秒排。推送正常时
+        // 用户只看到这一条（带真实步数）；服务器挂了没推送来，本地那条就按时响，
+        // 不至于整轮静默。撤掉的动作必须在投递前做完，所以放在这里而不是等步数。
+        Self.dropLocalChain(around: Date()) { n in
+            if n > 0 { Self.diag("NSE_DROP", n: n) }
+        }
+
         // 与主 App 的判定口径一致：本轮起点到现在的累计步数，只增不减。
         // 以前用「最近 window 分钟」滑动窗口，窗口一滑早期步数就掉出去，
         // 于是出现「差 21 步」→ 3 分钟后「差 50 步」的倒车。
@@ -130,5 +140,54 @@ final class NotificationService: UNNotificationServiceExtension {
         let sem = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
         _ = sem.wait(timeout: .now() + 3)
+    }
+
+    // MARK: - 撤掉本地备胎
+
+    /// 把本地预排链里「马上就要响」的那几条撤掉。
+    ///
+    /// 只在服务器推送到达时调用 —— 推送是精确的那条，本地那条是备胎。
+    /// 用户不应该在同一分钟里看到两条说同一件事的提醒。
+    /// 撤失败（系统不允许扩展改待发通知）也不要紧：最多多响一条，不会少响。
+    private static func dropLocalChain(around now: Date, done: @escaping (Int) -> Void) {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { reqs in
+            var hit: [String] = []
+            for r in reqs where r.identifier.hasPrefix("ws.nudge.c") {
+                guard let t = r.trigger as? UNTimeIntervalNotificationTrigger,
+                      let at = t.nextTriggerDate() else { continue }
+                let delta = at.timeIntervalSince(now)
+                // 已经过点 90 秒内的（可能正在投递）和未来 2.5 分钟内的都算同一条
+                if delta >= -90, delta <= 150 { hit.append(r.identifier) }
+            }
+            guard !hit.isEmpty else {
+                done(0)
+                return
+            }
+            center.removePendingNotificationRequests(withIdentifiers: hit)
+            done(hit.count)
+        }
+    }
+
+    /// 给服务器留一行证据：撤掉了几条、扩展到底跑没跑。
+    /// 装到表上以后界面看不见，没有这个就只能靠猜。
+    private static func diag(_ event: String, n: Int) {
+        guard let url = URL(string: "https://watch.webchangming.top/diag") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("c7bb1f13a7b29c53e81836d66a6afded", forHTTPHeaderField: "X-Watch-Token")
+        let payload: [String: Any] = [
+            "event": event,
+            "n": n,
+            "ver": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
+            "device": "watch-nse",
+            "at": ISO8601DateFormatter().string(from: Date()),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        req.httpBody = data
+        req.timeoutInterval = 8
+        URLSession.shared.dataTask(with: req).resume()
     }
 }

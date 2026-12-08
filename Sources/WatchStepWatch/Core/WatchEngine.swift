@@ -9,9 +9,20 @@ import WidgetKit
 final class WatchEngine: ObservableObject {
     static let shared = WatchEngine()
 
-    /// 催命提醒只走服务器远程推送（APNs + 通知扩展现查步数）。
-    /// 纯手表侧载包收不到 APNs 的那台就靠本地链，所以留开关。
-    static let remoteNudgeOnly = true
+    /// 服务器推送是「精确数字」那一层，本地链是「服务器挂了」时的备胎。
+    ///
+    /// 4.28 把这里设成 true，等于关掉备胎，只留一条命。2026-12-09 改回来。
+    /// 两条同时存在但不许同时可见：
+    ///   1. 本地链每条往后推 `chainGrace` 秒，永远比推送晚一步；
+    ///   2. 推送真到了，通知扩展在投递时把同刻还挂着的本地槽位撤掉；
+    ///   3. 服务器没响应（`NudgePush.serverOK == false`）时，正常到点那一刻
+    ///      由 App 自己 fireNow，不指望推送。
+    /// 服务器死了 → 没人撤 → 本地那条按时响，只是正文是排程时的快照。
+    static let remoteNudgeOnly = false
+
+    /// 本地链相对网格点推迟多久。必须大于「APNs 推送 + 扩展改写」的正常耗时，
+    /// 否则推送还没到、本地就先弹了，紧接着又来一条。
+    static let chainGrace: TimeInterval = 40
 
     // MARK: - 对外状态
 
@@ -719,8 +730,10 @@ final class WatchEngine: ObservableObject {
         // 只发一条：id 与兜底通知相同，正文由 NudgeText 统一生成。
         // 以前这里另用"ws.now.<时间戳>"的 id，于是"该走了"和预排的"该走走了"
         // 会几乎同时冒出来两条，还各说一半 —— 现在物理上不可能了。
-        // 远程推送模式下，App 在前台时不弹本地通知（APNs 那条会来），只留触感。
-        if !Self.remoteNudgeOnly {
+        //
+        // 只在**服务器这条路不通**时才本地弹。服务器活着时它每 tick 会推一条，
+        // 扩展在投递那一刻现查步数、写真实数字；这边再弹就是同一条响两次。
+        if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK {
             NotificationPlanner.shared.fireNow(
                 body: NudgeText.reminder(
                     targetSteps: cfg.targetSteps,
@@ -853,7 +866,10 @@ final class WatchEngine: ObservableObject {
         let coverage = step * Double(NotificationPlanner.maxSlots)
         if now >= deadline {
             if cfg.isActive(at: now.addingTimeInterval(3600)), coverage < 7200 {
-                if !Self.remoteNudgeOnly, !NotificationPlanner.shared.relayArmed {
+                // 服务器推送活着时不用它 —— 推送本身就是永不耗尽的，
+                // 再挂一条 repeats 只会每次响两声。
+                if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK,
+                   !NotificationPlanner.shared.relayArmed {
                     let body = NudgeText.relayFrozen(tickMinutes: Int(step / 60))
                     NotificationPlanner.shared.armRelay(
                         interval: step,
@@ -952,9 +968,13 @@ final class WatchEngine: ObservableObject {
             }
         }
 
+        // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
+        // 推送真到了，通知扩展会把同刻还挂着的这条撤掉；推送没到，它就响。
+        let chainFires = fires.map { $0.addingTimeInterval(Self.chainGrace) }
+
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
-        let changed = NotificationPlanner.shared.replaceChain(Self.remoteNudgeOnly ? [] : fires, now: now) { fire in
+        let changed = NotificationPlanner.shared.replaceChain(Self.remoteNudgeOnly ? [] : chainFires, now: now) { fire in
             // 近处带数字、远处不带 —— 见函数末尾那段说明。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
                 return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
