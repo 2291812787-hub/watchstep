@@ -188,42 +188,33 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertFalse(silentAfterNudge, "开始催之后不许退回静默")
     }
 
-    // MARK: - 回归：查询区间不能无限累加
+        // MARK: - 回归：步数只增不减（不许倒车）
 
-    /// 锚点停在 3 小时前（一直没走够），查询起点必须只回看一个窗口。
-    /// 否则 3 小时里零散走的 400 步会被当成"30 分钟走了 200 步"，
-    /// 打开 App 立刻误判成功、窗口重开 —— 用户看到的就是"一打开刚好 30 分钟"。
-    func testQueryStartNeverLooksBackMoreThanOneWindow() {
+    /// 本轮起点在 3 小时内：查询起点就是锚点本身，本轮累计只增不减。
+    /// 以前用「最近一个窗口」的滑动口径，窗口一往前滑早期的步数就掉出去，
+    /// 用户看到的就是「差 21 步」→ 走几步过 3 分钟 →「差 50 步」的倒车。
+    func testQueryStartIsAnchorWithinRound() {
         let now = date(hour: 17, minute: 0)
-        let anchor = now.addingTimeInterval(-3 * 3600)
-        let start = RuleEngine.stepQueryStart(anchor: anchor, now: now, config: cfg)
-        XCTAssertEqual(start, now.addingTimeInterval(-30 * 60))
-        XCTAssertLessThanOrEqual(now.timeIntervalSince(start), 30 * 60 + 0.001)
-    }
-
-    /// 刚归零时锚点比窗口起点更近，从锚点算 —— 新窗口从零开始。
-    func testQueryStartUsesAnchorWhenWithinWindow() {
-        let now = date(hour: 14, minute: 20)
-        let anchor = date(hour: 14, minute: 10)
+        let anchor = now.addingTimeInterval(-50 * 60)
         XCTAssertEqual(RuleEngine.stepQueryStart(anchor: anchor, now: now, config: cfg), anchor)
     }
 
-    /// 锚点正好等于窗口边界时也算一个完整窗口。
-    func testQueryStartAtExactWindowBoundary() {
-        let now = date(hour: 14, minute: 30)
-        let anchor = date(hour: 14, minute: 0)
-        XCTAssertEqual(RuleEngine.stepQueryStart(anchor: anchor, now: now, config: cfg), anchor)
-    }
-
-    /// 坐一下午：累计 400 步但最近 30 分钟只有 50 步 —— 必须判"该催"，不许判走够。
-    func testLongIdleWithCumulativeStepsStillNudges() {
+    /// 锚点超过 3 小时就截断：兜底，免得 App 几天没打开把全天步数算进一轮。
+    func testQueryStartCapsAtThreeHours() {
         let now = date(hour: 17, minute: 0)
-        let anchor = now.addingTimeInterval(-3 * 3600)
-        // 从早先的累计里"看到" 400 步是错的；正确起点只看最近 30 分钟 = 50 步
-        let recentSteps = 50
+        let anchor = now.addingTimeInterval(-5 * 3600)
         XCTAssertEqual(
-            RuleEngine.decide(anchor: anchor, steps: recentSteps, now: now, config: cfg),
-            .nudge
+            RuleEngine.stepQueryStart(anchor: anchor, now: now, config: cfg),
+            now.addingTimeInterval(-RuleEngine.maxRound)
         )
+    }
+
+    /// 同一轮里步数涨上去就不许退回来。
+    func testStepsNeverGoBackwardsWithinRound() {
+        let now = date(hour: 15, minute: 0)
+        let anchor = date(hour: 14, minute: 20)
+        XCTAssertEqual(RuleEngine.decide(anchor: anchor, steps: 79, now: now, config: cfg), .nudge)
+        XCTAssertEqual(RuleEngine.decide(anchor: anchor, steps: 150, now: now, config: cfg), .nudge)
+        XCTAssertEqual(RuleEngine.decide(anchor: anchor, steps: 200, now: now, config: cfg), .satisfied)
     }
 }

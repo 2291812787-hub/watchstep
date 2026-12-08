@@ -42,17 +42,20 @@ enum RuleEngine {
         deadline(anchor: anchor, config: config).timeIntervalSince(now)
     }
 
-    /// 查步数该从哪一刻起算 —— 这是「每 30 分钟 200 步」成立的前提。
+    /// 查步数该从哪一刻起算。
     ///
-    /// **绝不能从锚点一路累加。** 锚点要等"走够"才会推进，所以只要一直没在
-    /// 一个窗口内走够，[anchor, now] 就无限变长：坐一下午零散走出来的几百步，
-    /// 会被当成"30 分钟内走了 200 步"，于是每次打开 App 都误判成功 → 窗口重开
-    /// → 界面永远显示"刚好 30 分钟满格"，而且后台因为判了成功而全程不催。
+    /// 回合制：本轮从锚点算起，累计**只增不减**，走够 target 就结束本轮、
+    /// 锚点推进到当下，下一轮从零开始。
     ///
-    /// 起点取 max(锚点, now − 窗口)：最多只看最近一个窗口的长度。
-    /// 刚归零时锚点最近，从锚点算，窗口是干净的。
+    /// 曾经用 max(锚点, now − 窗口) 的滑动窗口，代价是数字会"倒车"：
+    /// 窗口一滑动，早期步数就被挤出统计，用户看到"还差 21 步"过 3 分钟变成
+    /// "还差 50 步"，点进去界面也是 50（同一套口径），非常反直觉。
+    ///
+    /// 不再担心"锚点不推进导致无限累加"：达标即推进锚点，本轮自然归零。
+    /// 一轮最多算这么久。超过就截断，免得 App 三天没打开时把几百步全算进"本轮"。
+    static let maxRound: TimeInterval = 3 * 3600
+
     static func stepQueryStart(anchor: Date, now: Date, config: Config) -> Date {
-        let floor = now.addingTimeInterval(-config.window)
-        return anchor > floor ? anchor : floor
+        return max(anchor, now.addingTimeInterval(-maxRound))
     }
 }

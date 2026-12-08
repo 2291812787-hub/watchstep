@@ -30,9 +30,9 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         let target = Int(Self.number(info["target"])?.doubleValue ?? 150)
-        // 与主 App 的判定口径一致：只看最近 window 内的步数。
-        // 两边口径不同的话，通知会说「已完成」而 App 还在催。
-        let window = Self.number(info["window"])?.doubleValue ?? 1800
+        // 与主 App 的判定口径一致：本轮起点到现在的累计步数，只增不减。
+        // 以前用「最近 window 分钟」滑动窗口，窗口一滑早期步数就掉出去，
+        // 于是出现「差 21 步」→ 3 分钟后「差 50 步」的倒车。
         let devToken = (info["dev"] as? String) ?? ""
         let cancelURL = info["cancel"] as? String
 
@@ -40,7 +40,7 @@ final class NotificationService: UNNotificationServiceExtension {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let now = Date()
-            let from = max(anchor, now.timeIntervalSince1970 - window)
+            let from = anchor
             let steps = self.steps(from: Date(timeIntervalSince1970: from), to: now)
 
             DispatchQueue.main.async {

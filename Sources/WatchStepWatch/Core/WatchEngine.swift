@@ -308,12 +308,12 @@ final class WatchEngine: ObservableObject {
 
         // 步数上报已在 tick 开头处理（那儿不受限流/时段影响）。
 
-        // 只看最近一个窗口，不是"从上次归零到现在的累计"。
+        // 本轮累计：从本轮起点（anchor）到现在走了多少，只增不减。
         //
-        // 累计口径是这一整轮的病根：锚点只在走够时推进，所以只要你一直没在
-        // 30 分钟内走够 200，这个区间就无限拉长，上午走的两千步全算进来 →
-        // 每次一算就是"早就超了" → 归零 → 界面永远是 30:00 重新开始。
-        // 你从来不是在 30 分钟内走够的，只是累计越了线。
+        // 以前用「最近一个窗口」的滑动口径，窗口一往前滑，早期的步数就掉出去，
+        // 于是提醒会倒车：先说差 21 步，走几步过了 3 分钟反而说差 50 步。
+        // 累计口径不会倒车；代价是锚点必须可靠推进，否则区间无限拉长。
+        // 现在 apply() 里一达标就 AnchorStore.reset(to: now)，所以上限就是一轮。
         let windowStart = RuleEngine.stepQueryStart(anchor: anchor, now: now, config: cfg)
         StepReader.shared.steps(from: windowStart, to: now) { [weak self] steps in
             guard let self = self else { return }
