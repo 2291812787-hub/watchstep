@@ -36,7 +36,8 @@ final class NotificationService: UNNotificationServiceExtension {
         // 本地链（WatchEngine.chainGrace）永远比推送晚 40 秒排。推送正常时
         // 用户只看到这一条（带真实步数）；服务器挂了没推送来，本地那条就按时响，
         // 不至于整轮静默。撤掉的动作必须在投递前做完，所以放在这里而不是等步数。
-        Self.dropLocalChain(around: Date()) { n in
+        let grace = Self.number(info["grace"])?.doubleValue ?? 40
+        Self.dropLocalChain(around: Date(), grace: grace) { n in
             if n > 0 { Self.diag("NSE_DROP", n: n) }
         }
 
@@ -149,16 +150,23 @@ final class NotificationService: UNNotificationServiceExtension {
     /// 只在服务器推送到达时调用 —— 推送是精确的那条，本地那条是备胎。
     /// 用户不应该在同一分钟里看到两条说同一件事的提醒。
     /// 撤失败（系统不允许扩展改待发通知）也不要紧：最多多响一条，不会少响。
-    private static func dropLocalChain(around now: Date, done: @escaping (Int) -> Void) {
+    private static func dropLocalChain(around now: Date,
+                                       grace: Double,
+                                       done: @escaping (Int) -> Void) {
         let center = UNUserNotificationCenter.current()
+        // 窗口上限按 grace 算，不要拍一个大数：
+        // 本地槽位 i 排在 anchor + i*tick + grace，推送第 i 条在 anchor + i*tick 到。
+        // 所以「同一条」只可能在 [now-90, now+grace+10] 里。
+        // 之前这里写死 +150 秒，tick 调到 1–2 分钟时会把**下一条**一起撤掉，等于漏响。
+        let hi = grace + 10
         center.getPendingNotificationRequests { reqs in
             var hit: [String] = []
             for r in reqs where r.identifier.hasPrefix("ws.nudge.c") {
                 guard let t = r.trigger as? UNTimeIntervalNotificationTrigger,
                       let at = t.nextTriggerDate() else { continue }
                 let delta = at.timeIntervalSince(now)
-                // 已经过点 90 秒内的（可能正在投递）和未来 2.5 分钟内的都算同一条
-                if delta >= -90, delta <= 150 { hit.append(r.identifier) }
+                // 已经过点 90 秒内的（可能正在投递）和未来 hi 秒内的都算同一条
+                if delta >= -90, delta <= hi { hit.append(r.identifier) }
             }
             guard !hit.isEmpty else {
                 done(0)
