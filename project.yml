@@ -18,8 +18,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "4.24"
-    CURRENT_PROJECT_VERSION: "54"
+    MARKETING_VERSION: "4.26"
+    CURRENT_PROJECT_VERSION: "56"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
@@ -63,6 +63,8 @@ targets:
         buildPhase: resources
     dependencies:
       - target: WatchStepWidget
+        embed: true
+      - target: WatchStepNSE
         embed: true
     info:
       path: Sources/WatchStepWatch/Info.plist
@@ -151,3 +153,31 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step.watchkitapp.widget
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+
+  # 通知改写扩展：推送到达的那一刻，在这里现查步数、把正文改成本轮真实的
+  # 剩余步数。本地预排的通知做不到这一点 —— 系统不允许在弹出前跑代码。
+  WatchStepNSE:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget:
+      watchOS: "10.0"
+    sources:
+      - path: Sources/WatchStepNSE
+        excludes:
+          - "Info.plist"
+    info:
+      path: Sources/WatchStepNSE/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # 和小组件同一个坑：扩展里用 CMPedometer 必须声明，否则进程被直接终止
+        NSMotionUsageDescription: 读取步数，用于把提醒里的数字算成此刻真实的剩余步数。
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step.watchkitapp.NotificationService
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+

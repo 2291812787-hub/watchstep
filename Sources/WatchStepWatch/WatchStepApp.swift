@@ -70,6 +70,24 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
         NetLog.snapshot()
         NudgePresenter.shared.install()
         WatchEngine.shared.boot()
+
+        // 注册远程通知，拿 APNs token。
+        //
+        // 为什么非要这个：本地预排的通知正文在排进去那一刻就冻死了，
+        // 表睡着的时候没有任何机会改它 —— 于是「已经走满 150 步」了还照样弹
+        // 「还差 140 步」。只有服务器推过来的通知，才能在弹出前被
+        // NotificationService 扩展抓去、现查一次步数、把正文改成真的。
+        WKExtension.shared().registerForRemoteNotifications()
+    }
+
+    func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        NetLog.mark("APNS " + hex.prefix(8))
+        WatchEngine.shared.setPushToken(hex)
+    }
+
+    func didFailToRegisterForRemoteNotificationsWithError(_ error: Error) {
+        NetLog.mark("APNS FAIL " + error.localizedDescription)
     }
 
     func applicationDidBecomeActive() {

@@ -88,6 +88,11 @@ final class WatchEngine: ObservableObject {
 
     // MARK: - 生命周期
 
+    /// APNs token 拿到了就转交给 NudgePush（它负责把「这一轮」报给服务器）。
+    func setPushToken(_ hex: String) {
+        NudgePush.shared.setToken(hex)
+    }
+
     func boot() {
         guard !booted else {
             // 冷启动会连打三次 boot：didFinishLaunching、didBecomeActive、onAppear。
@@ -560,6 +565,8 @@ final class WatchEngine: ObservableObject {
 
             AnchorStore.shared.reset(to: now)
             StepReader.shared.invalidateCache()
+            // 走够了 → 让服务器立刻停催，别再推「还差」下来
+            NudgePush.shared.cancel()
             if wasNudging || delivered != nil || cfg.confirmHapticOnReset {
                 WKInterfaceDevice.current().play(.success)
             }
@@ -666,6 +673,13 @@ final class WatchEngine: ObservableObject {
             AnchorStore.shared.noteIdle(now.timeIntervalSince(anchor))
             nudgesToday = AnchorStore.shared.nudgesToday
             longestIdle = AnchorStore.shared.longestIdle
+
+            // 把这一轮交给服务器：它按 tick 推，通知扩展在弹出那一刻现查步数。
+            // 这一步和本地预排的通知并存 —— 哪条先到都是真数字。
+            NudgePush.shared.plan(anchor: anchor,
+                                  target: cfg.targetSteps,
+                                  tickMinutes: cfg.tickMinutes,
+                                  windowMinutes: cfg.windowMinutes)
 
         case .waiting, .inactive, .unknown:
             break
