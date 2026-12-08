@@ -30,19 +30,24 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         let target = Int(Self.number(info["target"])?.doubleValue ?? 150)
+        // 与主 App 的判定口径一致：只看最近 window 内的步数。
+        // 两边口径不同的话，通知会说「已完成」而 App 还在催。
+        let window = Self.number(info["window"])?.doubleValue ?? 1800
+        let devToken = (info["dev"] as? String) ?? ""
         let cancelURL = info["cancel"] as? String
 
         // 系统给 30 秒，但尽量在 6 秒内结束：通知得赶紧弹出来
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let start = Date(timeIntervalSince1970: anchor)
-            let steps = self.steps(from: start, to: Date())
+            let now = Date()
+            let from = max(anchor, now.timeIntervalSince1970 - window)
+            let steps = self.steps(from: Date(timeIntervalSince1970: from), to: now)
 
             DispatchQueue.main.async {
                 if let steps {
                     self.apply(steps: steps, target: target, into: content)
                     if steps >= target, let cancelURL, let url = URL(string: cancelURL) {
-                        Self.cancelServer(url)
+                        Self.cancelServer(url, dev: devToken)
                     }
                 } else {
                     // 读不到就不说数字 —— 宁可含糊，不说假话
@@ -103,11 +108,13 @@ final class NotificationService: UNNotificationServiceExtension {
     }
 
     /// 走够了就让服务器别再推了（扩展自己也能发请求，别指望 App 醒来）
-    private static func cancelServer(_ url: URL) {
+    private static func cancelServer(_ url: URL, dev: String) {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = #"{"stop":1}"#.data(using: .utf8)
+        // 扩展里没有 token，只能靠服务器推下来的 dev 字段回报
+        let body = "{\"cancel\":1,\"token\":\"" + dev + "\"}"
+        req.httpBody = body.data(using: .utf8)
         req.timeoutInterval = 4
         let sem = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
