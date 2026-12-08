@@ -121,8 +121,10 @@ final class NotificationService: UNNotificationServiceExtension {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // 扩展里没有 token，只能靠服务器推下来的 dev 字段回报
-        let body = "{\"cancel\":1,\"token\":\"" + dev + "\"}"
+        // 扩展里没有 token，只能靠服务器推下来的 dev 字段回报。
+        // restart：这一轮结束，但从此刻起开新一轮 —— 不是彻底停推。
+        // 如果只是 cancel，走够一次之后就再也不提醒了，直到手表重新打开 App。
+        let body = "{\"restart\":1,\"token\":\"" + dev + "\"}"
         req.httpBody = body.data(using: .utf8)
         req.timeoutInterval = 4
         let sem = DispatchSemaphore(value: 0)
