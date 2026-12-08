@@ -78,16 +78,27 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
         // 「还差 140 步」。只有服务器推过来的通知，才能在弹出前被
         // NotificationService 扩展抓去、现查一次步数、把正文改成真的。
         WKExtension.shared().registerForRemoteNotifications()
+
+        // 自报家门：这一行到了服务器，就说明表上的 App 真的起来了、且走得通网。
+        DiagUpload.ping("LAUNCH", extra: ["token": NudgePush.shared.token() ?? "none"])
     }
 
     func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         NetLog.mark("APNS " + hex.prefix(8))
         WatchEngine.shared.setPushToken(hex)
+        // 完整 token 也报上去：服务器拿到它就能立刻发一条真的试试，
+        // 不用等下一轮催命。
+        DiagUpload.ping("APNS_OK", extra: ["token": hex])
     }
 
     func didFailToRegisterForRemoteNotificationsWithError(_ error: Error) {
         NetLog.mark("APNS FAIL " + error.localizedDescription)
+        DiagUpload.ping("APNS_FAIL", extra: [
+            "err": error.localizedDescription,
+            "domain": (error as NSError).domain,
+            "code": (error as NSError).code,
+        ])
     }
 
     func applicationDidBecomeActive() {
