@@ -90,6 +90,14 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
         // 完整 token 也报上去：服务器拿到它就能立刻发一条真的试试，
         // 不用等下一轮催命。
         DiagUpload.ping("APNS_OK", extra: ["token": hex])
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            DiagUpload.ping("NOTIF_AUTH", extra: [
+                "status": "\(s.authorizationStatus.rawValue)",
+                "alert": "\(s.alertSetting.rawValue)",
+                "sound": "\(s.soundSetting.rawValue)",
+                "badge": "\(s.badgeSetting.rawValue)"
+            ])
+        }
     }
 
     func didFailToRegisterForRemoteNotificationsWithError(_ error: Error) {
