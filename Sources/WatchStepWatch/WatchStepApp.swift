@@ -41,6 +41,25 @@ final class NudgePresenter: NSObject, UNUserNotificationCenterDelegate {
         // 屏幕上由 App 自己的提醒列表展示。
         completionHandler([.list])
     }
+
+    /// 用户点了通知上那个「进入主界面」按钮，或者在表上双指互点。
+    ///
+    /// Series 9 及以上，双指互点执行的就是「这条通知的主要操作」——
+    /// 我们只挂一个 `.foreground` 的 action，所以互点必然选中它，
+    /// 不用碰屏幕就能直接进主界面。只挂一个也是为了让互点没有歧义。
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == NotificationPlanner.openActionID {
+            // 系统已经把我们拉起来了，这里顺手把引擎叫醒 ——
+            // 否则一进来显示的是上一轮的旧步数，又要等一轮。
+            WatchEngine.shared.boot()
+            WatchEngine.shared.tick(force: true)
+        }
+        completionHandler()
+    }
 }
 
 /// 后台唤醒都从这里进 —— 这是"app 被系统叫醒"的唯一统一入口。

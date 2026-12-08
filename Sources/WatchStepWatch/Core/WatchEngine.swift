@@ -946,6 +946,7 @@ final class WatchEngine: ObservableObject {
                 tickMinutes: cfg.tickMinutes,
                 approximate: true          // 步数是排程时的快照，醒来会重写
             )
+        }
 
         pendingNotifications = NotificationPlanner.shared.chainCount
         // 只在链真的变了才写审计。以前每 30 秒 tick 都写一行，日志里全是

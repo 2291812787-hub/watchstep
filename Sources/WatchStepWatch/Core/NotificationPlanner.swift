@@ -88,7 +88,37 @@ final class NotificationPlanner {
     var nextFireAt: Date? { chain.first?.fireAt }
     var chainCount: Int { chain.count }
 
+    /// 通知上的那个按钮。点它 / 双指互点都直接进主界面。
+    ///
+    /// 为什么要显式的 action，而不是靠「点通知本身」：
+    /// watchOS 上点通知只是"展开看正文"，还得再滑一下才进 App；而双指互点
+    /// 触发的是**这条通知的默认动作**，没有 action 时它的行为不确定。
+    /// 给它一个 `.foreground` 的 action，于是：
+    ///   · 双指互点（Series 9 及以上）→ 直接进主界面
+    ///   · 手指点按钮 → 同样直接进主界面
+    /// 两者走同一条路，不用记两种操作。
+    static let categoryID = "ws.nudge.cat"
+    static let openActionID = "ws.nudge.open"
+
+    /// 注册类别。必须开机就注册，且要在任何一条通知排进去之前 ——
+    /// 通知的 categoryIdentifier 是排程那一刻写死的，之后改类别不会影响已排好的。
+    func registerCategories() {
+        let open = UNNotificationAction(
+            identifier: Self.openActionID,
+            title: "进入主界面",
+            options: [.foreground]          // .foreground = 点完直接把 App 拉到前面
+        )
+        let cat = UNNotificationCategory(
+            identifier: Self.categoryID,
+            actions: [open],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([cat])
+    }
+
     func requestAuthorization() {
+        registerCategories()
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in
             // 结果不用管：被拒绝时 app 内仍有震动 + 界面提示
         }
@@ -197,6 +227,7 @@ final class NotificationPlanner {
             let content = UNMutableNotificationContent()
             content.title = Self.title
             content.body = body(fire)
+            content.categoryIdentifier = Self.categoryID
             content.sound = .default
             // 这里曾经设过 .timeSensitive（时效性通知）。那是错的：
             // 它需要 com.apple.developer.usernotifications.time-sensitive 权限，
@@ -270,6 +301,7 @@ final class NotificationPlanner {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.categoryIdentifier = Self.categoryID
         content.sound = .default
 
         let request = UNNotificationRequest(identifier: Self.baseID, content: content, trigger: nil)
@@ -304,6 +336,7 @@ final class NotificationPlanner {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.categoryIdentifier = Self.categoryID
         content.sound = .default
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: secs, repeats: true)
@@ -369,6 +402,7 @@ final class NotificationPlanner {
         let content = UNMutableNotificationContent()
         content.title = "测试 " + f.string(from: fire)
         content.body = "排定 \(f.string(from: fire)) 响，现在 \(f.string(from: now))"
+        content.categoryIdentifier = Self.categoryID
         content.sound = .default
 
         center.removePendingNotificationRequests(withIdentifiers: [Self.testID])
