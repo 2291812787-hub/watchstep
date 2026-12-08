@@ -45,7 +45,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
             DispatchQueue.main.async {
                 if let steps {
-                    self.apply(steps: steps, target: target, into: content)
+                    self.apply(steps: steps, target: target, anchor: anchor, into: content)
                     if steps >= target, let cancelURL, let url = URL(string: cancelURL) {
                         Self.cancelServer(url, dev: devToken)
                     }
@@ -65,7 +65,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
     // MARK: - 文案
 
-    private func apply(steps: Int, target: Int, into content: UNMutableNotificationContent) {
+    private func apply(steps: Int, target: Int, anchor: TimeInterval?, into content: UNMutableNotificationContent) {
         if steps >= target {
             content.title = "本轮完成 ✓"
             content.body = "已走 \(steps) 步（目标 \(target)），停催，歇一会儿再说"
@@ -75,7 +75,16 @@ final class NotificationService: UNNotificationServiceExtension {
         // 75 步 ≈ 1 分钟正常步行
         let minutes = max(1, Int((Double(remaining) / 75.0).rounded(.up)))
         content.title = "还差 \(remaining) 步"
-        content.body = "本轮 \(steps) / \(target) · 起身走约 \(minutes) 分钟"
+        // 本轮已坐时长 = 本轮起点到现在，扣掉这段时间里实际走路的部分
+        var parts: [String] = ["本轮 \(steps) / \(target)"]
+        if let a = anchor {
+            let elapsed = max(0.0, Date().timeIntervalSince(Date(timeIntervalSince1970: a)))
+            let walked = Double(steps) / 75.0 * 60.0
+            let sitting = Int((max(0.0, elapsed - walked)) / 60.0)
+            parts.append("已坐 \(sitting) 分")
+        }
+        parts.append("走约 \(minutes) 分")
+        content.body = parts.joined(separator: " · ")
     }
 
     // MARK: - 工具
