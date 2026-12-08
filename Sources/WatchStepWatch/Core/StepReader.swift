@@ -16,14 +16,16 @@ final class StepReader {
     private var cachedFrom: Date?
     private var cachedTo: Date?
 
+    /// 只认手表自己的计步协处理器。
+    ///
+    /// 曾经想合并 HealthKit 一起取大 —— 没必要，而且会害人：
+    /// 用户戴表时从不带手机，HealthKit 里那块「合并账」和 CMPedometer
+    /// 读的本来就是同一批手表样本，合并只会多一层几十秒的同步延迟。
+    /// 通知不准的根不在步数本身，在通知正文是预排冻结的（见 NotificationPlanner）。
     var isAvailable: Bool { CMPedometer.isStepCountingAvailable() }
 
     /// 查 [from, to] 区间的累计步数。completion 一定在主线程回调。
     func steps(from: Date, to: Date, completion: @escaping (Int?) -> Void) {
-        guard isAvailable else {
-            completion(nil)
-            return
-        }
         guard to > from else {
             completion(0)
             return

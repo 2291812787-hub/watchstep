@@ -54,6 +54,27 @@ final class WatchEngine: ObservableObject {
     /// 30 秒是 3.5 的原始行为（前台），后台放慢到 60 秒：功耗减半，
     /// 最坏延迟 1 分钟，而不是 5 分钟、更不是 30 分钟。
     static let backgroundTickFloor: TimeInterval = 60
+
+    /// 催命期（坐满一个窗口还没走够）的读数间隔。
+    ///
+    /// 60 秒的旧值在「30 分钟 150 步」这个尺度上就是半个目标：用户走了 50 步，
+    /// 通知里的数字还停在 0。催命期单独收紧到 20 秒 —— 只在真正需要提醒的
+    /// 那段时间多花电，其余时间照旧。
+    static let nudgeTickFloor: TimeInterval = 20
+
+    /// 只有落在这么久以内的槽位才允许带精确数字。
+    /// 更远的槽位写进去就冻结，等它弹出来时数字早就错了 —— 宁可不说数字。
+    static let liveTextWindow: TimeInterval = 30 * 60
+
+    /// 这一次读到的步数是什么时候读的。正文只有在这之后 75 秒内才敢写数字，
+    /// 见 reconcileNotifications。
+    private var stepsReadAt: Date?
+    /// 冷启动会连打三次 boot/tick（didFinishLaunching、didBecomeActive、onAppear）。
+    private var lastForceBootAt: Date?
+    /// HealthKit 唤醒的防抖。它会因为历史样本同步也触发，不能来一次查一次。
+    private var observerTickAt: Date?
+    /// 冷启动三次 boot 的去重时刻。
+    private var bootTickAt: Date?
     /// 这一轮查询是什么时候发起的。用来解除卡死，见 tick()。
     private var busySince: Date?
     private var pendingForce = false
@@ -69,10 +90,16 @@ final class WatchEngine: ObservableObject {
 
     func boot() {
         guard !booted else {
+            // 冷启动会连打三次 boot：didFinishLaunching、didBecomeActive、onAppear。
+            // 每一次都 force tick，而 force 在 busy 时会排成 pendingForce 串行再跑一遍
+            // —— 界面于是显示「0/150 → 第一轮 → 第二轮」，就是那个"好几轮延迟"。
+            // 5 秒内的重复 boot 直接忽略：第一次已经把该查的都查了。
+            if let t = bootTickAt, Date().timeIntervalSince(t) < 5 { return }
             tick(force: true)
             return
         }
         booted = true
+        bootTickAt = Date()
         // 给延长会话装一盏独立的哨兵灯：它只认时钟，不认 tick 链路。
         // 见 ExtendedSessionManager.shouldRun 的注释 —— 这是「整夜耗电」的根。
         ExtendedSessionManager.shared.shouldRun = { [weak self] in
@@ -89,6 +116,12 @@ final class WatchEngine: ObservableObject {
         }
         startTicker()
         WatchBackgroundScheduler.shared.reschedule()
+
+        // 装上「有新步数就叫醒我」这条通道。它是通知能不能准的关键，
+        // 但要付费团队的 HealthKit 后台投递权限；没授权也不影响主流程，
+        // 只是退回定时器轮询（那就还是会有几分钟的滞后）。
+        HealthSteps.shared.requestAuthorization()
+        HealthSteps.shared.startObserver()
         SleepSync.refresh { [weak self] m in
             guard let self, let m else { return }
             DispatchQueue.main.async { self.sleepMinutes = m }
@@ -104,6 +137,25 @@ final class WatchEngine: ObservableObject {
     /// 自检页手动重读时把结果贴回来（HealthSleep 的回调在主线程之外）
     func setHealthSleepStatus(_ s: String) {
         healthSleepStatus = s
+    }
+
+    /// HealthKit 说有新步数样本了 —— 立刻重算一次。
+    ///
+    /// 这是整条「通知要准」链路上唯一的新东西。以前 App 只能靠 30 秒/60 秒的
+    /// 定时器自己醒，watchOS 又只给约 4 次/小时的后台刷新，于是：
+    /// 你走了 50 步，第 3 分钟那条通知还是「还差 150 步」—— 因为它是 t=0 写的，
+    /// 中间没有任何人叫醒 App 去改。走满 150 步也不重启，同理。
+    ///
+    /// 现在改成系统一有新的步数样本就叫醒我们（HealthSteps + .immediate），
+    /// 醒来第一件事就是重读步数、重写整条通知链。
+    ///
+    /// 防抖 15 秒：HealthKit 会因为在同步历史样本也触发，不能来一次查一次。
+    func stepSamplesArrived() {
+        let now = Date()
+        if let t = observerTickAt, now.timeIntervalSince(t) < 15 { return }
+        observerTickAt = now
+        StepReader.shared.invalidateCache()
+        tick(force: true)
     }
 
     /// 前台定时器：每 30 秒看一眼。真正的步数查询有缓存，不会打爆数据库。
@@ -882,14 +934,18 @@ final class WatchEngine: ObservableObject {
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
         let changed = NotificationPlanner.shared.replaceChain(fires, now: now) { fire in
-            NudgeText.reminder(
+            // 近处带数字、远处不带 —— 见函数末尾那段说明。
+            if fire.timeIntervalSince(now) > Self.liveTextWindow {
+                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
+                                             tickMinutes: cfg.tickMinutes)
+            }
+            return NudgeText.reminder(
                 targetSteps: cfg.targetSteps,
                 steps: steps,
                 sittingMinutes: Int(fire.timeIntervalSince(anchor) / 60),
                 tickMinutes: cfg.tickMinutes,
-                approximate: true          // 步数是排程时的快照，弹出时可能又走了几步
+                approximate: true          // 步数是排程时的快照，醒来会重写
             )
-        }
 
         pendingNotifications = NotificationPlanner.shared.chainCount
         // 只在链真的变了才写审计。以前每 30 秒 tick 都写一行，日志里全是

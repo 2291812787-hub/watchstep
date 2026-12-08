@@ -18,8 +18,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "4.23"
-    CURRENT_PROJECT_VERSION: "53"
+    MARKETING_VERSION: "4.24"
+    CURRENT_PROJECT_VERSION: "54"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
@@ -85,7 +85,7 @@ targets:
           - self-care
         NSMotionUsageDescription: 读取步数，用于判断你这两天有没有走动。
         # 手表自己读睡眠必须声明这一条，否则 requestAuthorization 立刻失败。
-        NSHealthShareUsageDescription: 读取「健康」里的睡眠分段，自动同步到你的步数服务器。
+        NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
         NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器，把每天走的步数传上去。
         # 【4.15 关键修复】必须声明 NSLocalNetworkUsageDescription。
         #

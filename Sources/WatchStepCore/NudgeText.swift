@@ -50,6 +50,33 @@ enum NudgeText {
         "已到点 · 每 \(max(1, tickMinutes)) 分钟提醒一次，点开看还差多少"
     }
 
+    /// 预排进系统的那条链，正文只能写**永远不会过期**的话。
+    ///
+    /// 这是「提醒不准」最主要的来源：通知一旦 add 进系统，正文就冻住了，
+    /// 只有 App 恰好醒着才能改。用户 30 分钟里走了 50 步，第 3 分钟那条
+    /// 还在说「还差 150 步」—— 因为那句是排程那一刻写的，App 之后没醒。
+    ///
+    /// 修法不是「想办法改得快一点」（watchOS 根本不保证叫醒我们），
+    /// 而是**根本不在冻结的正文里放会变的数字**。
+    /// 数字改由「当场算、当场发」的那条实时提醒负责（见 liveProgress）。
+    static func frozenNudge(targetSteps: Int, tickMinutes: Int) -> String {
+        let target = max(1, targetSteps)
+        return "还没走够 · 起身走 \(target) 步（约 2 分钟），\(everyText(tickMinutes: tickMinutes))。"
+    }
+
+    /// 当场算、当场发的那条 —— 步数是**发出去的这一刻**读到的，不是快照。
+    ///
+    /// 只有这一条允许出现数字。代价是它必须由活着的 App 发出，
+    /// 所以只在「刚被 HealthKit 唤醒 / 刚轮询过」的 75 秒内使用。
+    static func liveProgress(targetSteps: Int, steps: Int, sittingMinutes: Int) -> String {
+        let target = max(1, targetSteps)
+        let s = max(0, steps)
+        let sit = max(0, sittingMinutes)
+        let remain = target - s
+        if remain <= 0 { return "已走够 \(target) 步 · 本轮完成，重新计时。" }
+        return "还差 \(remain) 步 · 本轮 \(s)/\(target)，已坐 \(sit) 分钟。"
+    }
+
     /// "1 分钟后再提醒你一次" / "5 分钟后再提醒你一次"
     static func everyText(tickMinutes: Int) -> String {
         "\(max(1, tickMinutes)) 分钟后再提醒你一次"
