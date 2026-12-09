@@ -1002,12 +1002,10 @@ final class WatchEngine: ObservableObject {
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
         let changed = NotificationPlanner.shared.replaceChain(localFires, now: now) { fire in
-            // 看门狗不带数字：它的时刻每 tick 都在往后滚，写进去的数字必然是错的。
-            if serverHealthy {
-                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
-                                             tickMinutes: cfg.tickMinutes)
-            }
-            // 近处带数字、远处不带 —— 见函数末尾那段说明。
+            // 4.34：服务器整条通道已停用，本地就是唯一投递者。
+            // 以前这里有个 `if serverHealthy { 全部写死文案 }` 分支 —— 现在删掉，
+            // 近处的槽位一律带真实步数（App 每分钟 tick 会重写），
+            // 只有远处（liveTextWindow 之外）才退化成不带数字的定稿文案。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
                 return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
                                              tickMinutes: cfg.tickMinutes)
