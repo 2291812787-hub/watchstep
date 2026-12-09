@@ -600,7 +600,9 @@ final class WatchEngine: ObservableObject {
             // 用新 anchor 重开一轮：服务端会把首次推送排到 window 之后。
             NudgePush.shared.plan(anchor: now, target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
-                                  windowMinutes: cfg.windowMinutes, force: true)
+                                  windowMinutes: cfg.windowMinutes,
+                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute,
+                                  force: true)
             if wasNudging || delivered != nil || cfg.confirmHapticOnReset {
                 WKInterfaceDevice.current().play(.success)
             }
@@ -713,7 +715,8 @@ final class WatchEngine: ObservableObject {
             NudgePush.shared.plan(anchor: anchor,
                                   target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
-                                  windowMinutes: cfg.windowMinutes)
+                                  windowMinutes: cfg.windowMinutes,
+                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
 
         case .waiting, .inactive, .unknown:
             break
@@ -840,11 +843,15 @@ final class WatchEngine: ObservableObject {
             // 充电 / 摘下要**连后台一起撤**：人不在手边，链留着就是到点白震。
             clearChain("安静:\(q)", now: now,
                        allowBackground: (q == .charging || q == .offWrist))
+            // 服务端不知道充电 / 摘表，不叫停它会在充电座上每 3 分钟推一条。
+            NudgePush.shared.cancel()
             return
         }
 
         guard cfg.isActive(at: now) else {
             clearChain("非活动时段", now: now)
+            // 服务端自己也有时段门禁兜底；这里主动叫停，改时段后不用等它对齐。
+            NudgePush.shared.cancel()
             return
         }
 

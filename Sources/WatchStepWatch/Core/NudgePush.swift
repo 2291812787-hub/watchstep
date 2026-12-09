@@ -12,6 +12,7 @@ final class NudgePush {
     private let endpoint = URL(string: "https://watch.webchangming.top/nudge")!
     private let tokenKey = "ws.apnsToken"
     private var lastPlanAt: Date?
+    private var lastCancelAt: Date?
 
     // MARK: - 服务器是不是还活着
 
@@ -57,23 +58,36 @@ final class NudgePush {
     }
 
     /// 进入催命状态时调用。节流：同一轮 45 秒内只报一次。
-    func plan(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int, force: Bool = false) {
+    ///
+    /// `activeFrom` / `activeTo` 是 App 现在的生效时段（零点起的分钟数），
+    /// 一起交给服务器：服务器自己看时钟，过了时段就不推 —— 表睡着时没人
+    /// 告诉它「该收工了」，只能靠它自己知道。
+    func plan(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
+              activeFrom: Int = 480, activeTo: Int = 1440, force: Bool = false) {
         guard let t = token(), !t.isEmpty else { return }
         if !force, let last = lastPlanAt, Date().timeIntervalSince(last) < 45 { return }
         lastPlanAt = Date()
+        lastCancelAt = nil
         let body: [String: Any] = [
             "token": t,
             "anchor": anchor.timeIntervalSince1970,
             "target": target,
             "tickMinutes": tickMinutes,
-            "windowMinutes": windowMinutes
+            "windowMinutes": windowMinutes,
+            "activeFrom": activeFrom,
+            "activeTo": activeTo
         ]
         post(body, tag: "PLAN")
     }
 
-    /// 走够了 —— 让服务器停止再推。
+    /// 走够了 / 充电 / 摘下 / 非活动时段 —— 让服务器停止再推。
+    ///
+    /// 充电时表在充电座上，App 靠常驻会话一直醒着，每 tick 都会走到这里；
+    /// 300 秒的节流只是防止把同一条 cancel 打成刷屏。
     func cancel() {
         guard let t = token(), !t.isEmpty else { return }
+        if let last = lastCancelAt, Date().timeIntervalSince(last) < 300 { return }
+        lastCancelAt = Date()
         lastPlanAt = nil
         post(["token": t, "cancel": true], tag: "CANCEL")
     }
