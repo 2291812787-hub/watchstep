@@ -161,6 +161,13 @@ final class NotificationService: UNNotificationServiceExtension {
         let hi = grace + 10
         center.getPendingNotificationRequests { reqs in
             var hit: [String] = []
+            // 看门狗（服务器健康时本地唯一挂着的那条，id 恒为 c0）无条件撤掉：
+            // 它的时刻是「now + 12 分钟」每 tick 滚动出来的，永远落不进下面那个
+            // 时间窗口，只能按 id 认。撤掉之后 App 下个 tick 会重新滚一条新的 ——
+            // 只要推送还在来，它就永远轮不到响。
+            if reqs.contains(where: { $0.identifier == "ws.nudge.c0" }) {
+                hit.append("ws.nudge.c0")
+            }
             for r in reqs where r.identifier.hasPrefix("ws.nudge.c") {
                 guard let t = r.trigger as? UNTimeIntervalNotificationTrigger,
                       let at = t.nextTriggerDate() else { continue }

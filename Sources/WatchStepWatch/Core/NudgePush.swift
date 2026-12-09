@@ -35,8 +35,15 @@ final class NudgePush {
 
     private func noteHealth(_ ok: Bool) {
         healthLock.lock()
+        let changed = (_serverOK != ok)
         _serverOK = ok
         healthLock.unlock()
+        // 通了/断了都要让引擎立刻重排一次：本地链的形态取决于服务器死活
+        // （健康时只留一条看门狗，不通时排满 62 条）。不立刻重排的话，
+        // 断网后要干等到下一个 60 秒 tick 才补上兜底。
+        if changed {
+            DispatchQueue.main.async { WatchEngine.shared.tick(force: true) }
+        }
     }
 
     func token() -> String? {

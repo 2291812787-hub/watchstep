@@ -24,6 +24,21 @@ final class WatchEngine: ObservableObject {
     /// 否则推送还没到、本地就先弹了，紧接着又来一条。
     static let chainGrace: TimeInterval = 40
 
+    /// 服务器健康时，本地只留这一条「滚动看门狗」，排在 now + 这么久之后。
+    ///
+    /// 为什么不再并行排 62 条：4.31 让本地链和服务器推送**同时**在跑，靠 NSE
+    /// 在推送到达时按时间窗口撤掉同刻槽位。实测撤不掉 —— 每轮 tick 都会因为
+    /// 槽位下标漂移、逾期丢弃、25 秒最小间隔压缩而重排，实际 fireAt 早就不在
+    /// anchor+i*tick+grace 的网格上了，窗口算不中。结果用户每条提醒都看到两份。
+    ///
+    /// 现在的规矩：同一时刻系统里只允许存在一条「可能响」的本地通知。
+    ///   · 服务器活着 → 只有这条看门狗，每秒 tick 都会把它往后滚，永远轮不到它响；
+    ///     任何一条推送到达时 NSE 也会顺手把它撤掉。
+    ///   · 服务器不通 → 立刻改排满 62 条，那时没有推送，不可能重复。
+    /// 只有「推送停了」+「App 也冻住了」两个条件同时成立，看门狗才会响一次 ——
+    /// 正好补上「服务器死了就全静默」这个洞。
+    static let watchdogGap: TimeInterval = 12 * 60
+
     // MARK: - 对外状态
 
     @Published private(set) var config: Config
@@ -969,12 +984,29 @@ final class WatchEngine: ObservableObject {
         }
 
         // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
-        // 推送真到了，通知扩展会把同刻还挂着的这条撤掉；推送没到，它就响。
         let chainFires = fires.map { $0.addingTimeInterval(Self.chainGrace) }
+
+        // 同一时刻系统里只允许存在一条「可能响」的本地通知。
+        // 服务器健康 → 只挂一条滚动看门狗（每 tick 往后滚，永远轮不到它响）；
+        // 服务器不通 → 排满，此时没有推送，不可能重复。理由见 watchdogGap。
+        let serverHealthy = NudgePush.shared.serverOK
+        let localFires: [Date]
+        if Self.remoteNudgeOnly {
+            localFires = []
+        } else if serverHealthy {
+            localFires = [now.addingTimeInterval(Self.watchdogGap)]
+        } else {
+            localFires = chainFires
+        }
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
-        let changed = NotificationPlanner.shared.replaceChain(Self.remoteNudgeOnly ? [] : chainFires, now: now) { fire in
+        let changed = NotificationPlanner.shared.replaceChain(localFires, now: now) { fire in
+            // 看门狗不带数字：它的时刻每 tick 都在往后滚，写进去的数字必然是错的。
+            if serverHealthy {
+                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
+                                             tickMinutes: cfg.tickMinutes)
+            }
             // 近处带数字、远处不带 —— 见函数末尾那段说明。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
                 return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
