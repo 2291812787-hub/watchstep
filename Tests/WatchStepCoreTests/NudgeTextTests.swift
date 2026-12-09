@@ -14,7 +14,7 @@ final class NudgeTextTests: XCTestCase {
     func testReminderSaysEverythingInOneLine() {
         let s = NudgeText.reminder(targetSteps: 200, steps: 63,
                                    sittingMinutes: 30, tickMinutes: 1)
-        XCTAssertEqual(s, "还差 137 步 · 已坐 30 分钟，1 分钟后再提醒你一次。")
+        XCTAssertEqual(s, "本轮还差 137 步 · 已坐 30 分钟，1 分钟后再提醒你一次。")
         XCTAssertTrue(s.contains("137"), "必须给出还差多少步")
         XCTAssertTrue(s.contains("已坐 30 分钟"))
         XCTAssertTrue(s.contains("1 分钟后再提醒你一次"), "必须说明多久后再催")
@@ -50,7 +50,7 @@ final class NudgeTextTests: XCTestCase {
     func testStepsUnavailableStillReadsNaturally() {
         let s = NudgeText.reminder(targetSteps: 200, steps: nil,
                                    sittingMinutes: 30, tickMinutes: 1)
-        XCTAssertEqual(s, "该走走了 · 已坐 30 分钟，1 分钟后再提醒你一次。")
+        XCTAssertEqual(s, "本轮还没走够 150 步 · 已坐 30 分钟，1 分钟后再提醒你一次。")
         XCTAssertFalse(s.contains("nil"))
     }
 
@@ -73,8 +73,8 @@ final class NudgeTextTests: XCTestCase {
                                       tickMinutes: 1)
         // 预排版必须把数字说清楚 —— 这是用户唯一能判断"还差多少"的地方。
         // 以前预排版写「最多还差 N 步」，滑动窗口一挪 N 就变成谎话，所以去掉"最多"。
-        XCTAssertEqual(scheduled, "还差 137 步 · 已坐 31 分钟，1 分钟后再提醒你一次。")
-        XCTAssertEqual(live, "还差 137 步 · 已坐 31 分钟，1 分钟后再提醒你一次。")
+        XCTAssertEqual(scheduled, "本轮还差 137 步 · 已坐 31 分钟，1 分钟后再提醒你一次。")
+        XCTAssertEqual(live, "本轮还差 137 步 · 已坐 31 分钟，1 分钟后再提醒你一次。")
     }
 
     // MARK: - 和判定引擎对齐（同一条链上的两个环节）

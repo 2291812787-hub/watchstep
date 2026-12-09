@@ -25,7 +25,7 @@ enum NudgeText {
         let every = everyText(tickMinutes: tickMinutes)
 
         guard let s = steps else {
-            return "该走走了 · 已坐 \(sit) 分钟，\(every)。"
+            return "本轮还没走够 \(max(1, target)) 步 · 已坐 \(sit) 分钟，\(every)。"
         }
         // 预排通知进系统之后内容改不了，步数是排程那一刻的快照。
         //
@@ -36,9 +36,9 @@ enum NudgeText {
         //（见 NotificationPlanner.replaceChain 里对正文的比较）。
         let remain = max(0, target - s)
         if remain == 0 {
-            return "已满 \(target) 步，重新开始计时。"
+            return "本轮完成 ✓ 已走够 \(target) 步，重新计时。"
         }
-        return "还差 \(remain) 步 · 已坐 \(sit) 分钟，\(every)。"
+        return "本轮还差 \(remain) 步 · 已坐 \(sit) 分钟，\(every)。"
     }
 
     /// 接力通知的正文（`repeats`，无限重复，**排进去之后一个字都改不了**）。
@@ -47,7 +47,7 @@ enum NudgeText {
     /// 之后你走到 200 步它还是那句 —— 用户看到的就是「一直重复说还差两百」。
     /// 冻结的内容只能放恒成立的话。
     static func relayFrozen(tickMinutes: Int) -> String {
-        "已到点 · 每 \(max(1, tickMinutes)) 分钟提醒一次，点开看还差多少"
+        "到点了 · 每 \(max(1, tickMinutes)) 分钟提醒一次，点开看本轮还差多少"
     }
 
     /// 预排进系统的那条链，正文只能写**永远不会过期**的话。
@@ -61,7 +61,7 @@ enum NudgeText {
     /// 数字改由「当场算、当场发」的那条实时提醒负责（见 liveProgress）。
     static func frozenNudge(targetSteps: Int, tickMinutes: Int) -> String {
         let target = max(1, targetSteps)
-        return "还没走够 · 起身走 \(target) 步（约 2 分钟），\(everyText(tickMinutes: tickMinutes))。"
+        return "本轮还没走够 \(target) 步 · 起身走约 2 分钟，\(everyText(tickMinutes: tickMinutes))"
     }
 
     /// 当场算、当场发的那条 —— 步数是**发出去的这一刻**读到的，不是快照。
@@ -73,8 +73,8 @@ enum NudgeText {
         let s = max(0, steps)
         let sit = max(0, sittingMinutes)
         let remain = target - s
-        if remain <= 0 { return "已走够 \(target) 步 · 本轮完成，重新计时。" }
-        return "还差 \(remain) 步 · 本轮 \(s)/\(target)，已坐 \(sit) 分钟。"
+        if remain <= 0 { return "本轮完成 ✓ 已走够 \(target) 步，重新计时。" }
+        return "本轮还差 \(remain) 步（\(s)/\(target)）· 已坐 \(sit) 分钟"
     }
 
     /// "1 分钟后再提醒你一次" / "5 分钟后再提醒你一次"

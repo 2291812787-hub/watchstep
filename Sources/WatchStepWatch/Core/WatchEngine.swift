@@ -595,8 +595,12 @@ final class WatchEngine: ObservableObject {
 
             AnchorStore.shared.reset(to: now)
             StepReader.shared.invalidateCache()
-            // 走够了 → 让服务器立刻停催，别再推「还差」下来
-            NudgePush.shared.cancel()
+            // 走够了不能把服务器 cancel 掉 —— 它现在是本地链的数据源，
+            // 停了之后下一轮就没有精确步数可改写。
+            // 用新 anchor 重开一轮：服务端会把首次推送排到 window 之后。
+            NudgePush.shared.plan(anchor: now, target: cfg.targetSteps,
+                                  tickMinutes: cfg.tickMinutes,
+                                  windowMinutes: cfg.windowMinutes, force: true)
             if wasNudging || delivered != nil || cfg.confirmHapticOnReset {
                 WKInterfaceDevice.current().play(.success)
             }
@@ -881,10 +885,9 @@ final class WatchEngine: ObservableObject {
         let coverage = step * Double(NotificationPlanner.maxSlots)
         if now >= deadline {
             if cfg.isActive(at: now.addingTimeInterval(3600)), coverage < 7200 {
-                // 服务器推送活着时不用它 —— 推送本身就是永不耗尽的，
-                // 再挂一条 repeats 只会每次响两声。
-                if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK,
-                   !NotificationPlanner.shared.relayArmed {
+                // 本地链是唯一投递者，所以接力必须随时能挂上 —— 不看服务器死活。
+                // 链用尽（长时间没醒）时由它接着每 N 分钟响一次。
+                if !NotificationPlanner.shared.relayArmed {
                     let body = NudgeText.relayFrozen(tickMinutes: Int(step / 60))
                     NotificationPlanner.shared.armRelay(
                         interval: step,
@@ -986,18 +989,10 @@ final class WatchEngine: ObservableObject {
         // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
         let chainFires = fires.map { $0.addingTimeInterval(Self.chainGrace) }
 
-        // 同一时刻系统里只允许存在一条「可能响」的本地通知。
-        // 服务器健康 → 只挂一条滚动看门狗（每 tick 往后滚，永远轮不到它响）；
-        // 服务器不通 → 排满，此时没有推送，不可能重复。理由见 watchdogGap。
-        let serverHealthy = NudgePush.shared.serverOK
-        let localFires: [Date]
-        if Self.remoteNudgeOnly {
-            localFires = []
-        } else if serverHealthy {
-            localFires = [now.addingTimeInterval(Self.watchdogGap)]
-        } else {
-            localFires = chainFires
-        }
+        // 本地链永远是「唯一投递者」，不管服务器活没活着都排满。
+        // 服务器推送不再自己弹出来，它只负责在扩展里把真实步数写回这条链
+        // —— 这样既不会双响，也不会在服务器静默时彻底没声。
+        let localFires = Self.remoteNudgeOnly ? [] : chainFires
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。

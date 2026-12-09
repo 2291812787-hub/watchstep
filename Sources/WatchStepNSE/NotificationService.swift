@@ -2,207 +2,153 @@ import UserNotifications
 import CoreMotion
 import Foundation
 
-/// 通知到达**这一刻**现查步数，把正文改写成真实的剩余步数。
+/// 服务器推送到达时做两件事：
+///   1. 撤掉本地预排链里「这一次」要响的那条 —— 保证同一刻只有一条通知
+///   2. 用此刻真实的步数改写正文 —— 保证数字是活的，不是排程时冻死的
 ///
-/// 为什么非要有它：手表上预排的通知，正文在排进去那一刻就冻住了，
-/// 表睡着的时候没有任何进程能在弹出前改它 —— 所以「还差 140 步」会一路重复到
-/// 你已经走够。这个扩展由系统在通知投递前拉起，是唯一能拿到「此刻」的时机。
-///
-/// 数据来源用 CMPedometer：小组件扩展里已经证明可用（同一个 App 的步数权限）。
+/// 撤链必须靠**绝对时刻**。历史上用 UNTimeIntervalNotificationTrigger 时，
+/// 系统只存相对时长，扩展拿不到真实 fireAt，所以按时间窗口撤永远落空
+/// （诊断里 NSE_DROP 只成功过一次）。现在链槽位改用日历触发器，
+/// nextTriggerDate() 直接给出绝对时刻，窗口才真正对得上。
 final class NotificationService: UNNotificationServiceExtension {
 
     private var contentHandler: ((UNNotificationContent) -> Void)?
-    private var best: UNMutableNotificationContent?
+    private var bestAttempt: UNMutableNotificationContent?
     private let pedometer = CMPedometer()
-    private var finished = false
 
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         self.contentHandler = contentHandler
-        let content = (request.content.mutableCopy() as? UNMutableNotificationContent)
-            ?? UNMutableNotificationContent()
-        best = content
 
         let info = request.content.userInfo
-        guard let anchor = Self.number(info["anchor"])?.doubleValue, anchor > 0 else {
-            // 不是催命推送（比如腕信那条测试消息）：原样放行
-            deliver(content)
-            return
+        let target = max(1, (info["target"] as? Int) ?? 150)
+        let grace = (info["grace"] as? Double) ?? 40.0
+        let anchorEpoch = (info["anchor"] as? Double) ?? 0
+
+        let content = request.content.mutableCopy() as? UNMutableNotificationContent
+        self.bestAttempt = content
+
+        // 1) 先撤本地那条：它排在网格点之后 grace 秒，我们有整整 grace 秒可以撤
+        let deadline = DispatchTime.now() + 8.0
+        let gate = DispatchGroup()
+        gate.enter()
+        Self.dropLocalChain(around: Date(), grace: grace) {
+            gate.leave()
         }
-        let target = Int(Self.number(info["target"])?.doubleValue ?? 150)
+        _ = gate.wait(timeout: deadline)
 
-        // 服务器这条已经到了 —— 把本地「备胎」里同刻还挂着的那条撤掉。
-        //
-        // 本地链（WatchEngine.chainGrace）永远比推送晚 40 秒排。推送正常时
-        // 用户只看到这一条（带真实步数）；服务器挂了没推送来，本地那条就按时响，
-        // 不至于整轮静默。撤掉的动作必须在投递前做完，所以放在这里而不是等步数。
-        let grace = Self.number(info["grace"])?.doubleValue ?? 40
-        Self.dropLocalChain(around: Date(), grace: grace) { n in
-            if n > 0 { Self.diag("NSE_DROP", n: n) }
+        // 2) 再拿真实步数改写正文
+        let finish = {
+            contentHandler(self.bestAttempt ?? request.content)
+            self.contentHandler = nil
         }
 
-        // 与主 App 的判定口径一致：本轮起点到现在的累计步数，只增不减。
-        // 以前用「最近 window 分钟」滑动窗口，窗口一滑早期步数就掉出去，
-        // 于是出现「差 21 步」→ 3 分钟后「差 50 步」的倒车。
-        let devToken = (info["dev"] as? String) ?? ""
-        let cancelURL = info["cancel"] as? String
+        guard let content else { finish(); return }
 
-        // 系统给 30 秒，但尽量在 6 秒内结束：通知得赶紧弹出来
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let now = Date()
-            let from = anchor
-            let steps = self.steps(from: Date(timeIntervalSince1970: from), to: now)
+        let now = Date()
 
-            DispatchQueue.main.async {
-                if let steps {
-                    self.apply(steps: steps, target: target, anchor: anchor, into: content)
-                    if steps >= target, let cancelURL, let url = URL(string: cancelURL) {
-                        Self.cancelServer(url, dev: devToken)
-                    }
-                } else {
-                    // 读不到就不说数字 —— 宁可含糊，不说假话
-                    content.title = "该起身走走了"
-                    content.body = "点开看本轮进度"
-                }
-                self.deliver(content)
+        // 走够了就不催，直接改成本轮完成；顺便让服务端开下一轮
+        let anchor = anchorEpoch > 0 ? Date(timeIntervalSince1970: anchorEpoch) : now
+
+        pedometer.queryPedometerData(from: anchor, to: now) { data, _ in
+            let steps = data?.numberOfSteps.intValue ?? 0
+            let remaining = max(0, target - steps)
+
+            if steps >= target {
+                content.title = "本轮完成 ✓"
+                content.body = "已走够 \(target) 步，重新计时。"
+                Self.notifyRestart(token: info["token"] as? String)
+            } else {
+                // 文案与 NudgeText.swift 保持同步
+                content.title = "该起身走走了"
+                let sitting = max(1, Int(now.timeIntervalSince(anchor) / 60))
+                content.body = "本轮还差 \(remaining) 步（\(steps)/\(target)）· 已坐 \(sitting) 分钟"
             }
+            self.bestAttempt = content
+            finish()
+        }
+
+        // 兜底：CoreMotion 迟迟不回也要把通知放出去，别让系统杀掉扩展
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0) {
+            if self.contentHandler != nil { finish() }
         }
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let best { deliver(best) }
-    }
-
-    // MARK: - 文案
-
-    private func apply(steps: Int, target: Int, anchor: TimeInterval?, into content: UNMutableNotificationContent) {
-        if steps >= target {
-            content.title = "本轮完成 ✓"
-            content.body = "已走 \(steps) 步（目标 \(target)），停催，歇一会儿再说"
-            return
+        if let contentHandler, let bestAttempt {
+            contentHandler(bestAttempt)
+            self.contentHandler = nil
         }
-        let remaining = target - steps
-        // 75 步 ≈ 1 分钟正常步行
-        let minutes = max(1, Int((Double(remaining) / 75.0).rounded(.up)))
-        content.title = "还差 \(remaining) 步"
-        // 本轮已坐时长 = 本轮起点到现在，扣掉这段时间里实际走路的部分
-        var parts: [String] = ["本轮 \(steps) / \(target)"]
-        if let a = anchor {
-            let elapsed = max(0.0, Date().timeIntervalSince(Date(timeIntervalSince1970: a)))
-            let walked = Double(steps) / 75.0 * 60.0
-            let sitting = Int((max(0.0, elapsed - walked)) / 60.0)
-            parts.append("已坐 \(sitting) 分")
-        }
-        parts.append("走约 \(minutes) 分")
-        content.body = parts.joined(separator: " · ")
     }
 
-    // MARK: - 工具
+    // MARK: - 撤掉同一刻的本地预排链
 
-    private static func number(_ v: Any?) -> NSNumber? {
-        if let n = v as? NSNumber { return n }
-        if let d = v as? Double { return NSNumber(value: d) }
-        if let i = v as? Int { return NSNumber(value: i) }
-        if let s = v as? String { return Double(s).map { NSNumber(value: $0) } }
-        return nil
-    }
-
-    private func steps(from start: Date, to end: Date) -> Int? {
-        guard CMPedometer.isStepCountingAvailable(), end > start else { return nil }
-        let sem = DispatchSemaphore(value: 0)
-        var result: Int?
-        pedometer.queryPedometerData(from: start, to: end) { data, _ in
-            if let data { result = data.numberOfSteps.intValue }
-            sem.signal()
-        }
-        _ = sem.wait(timeout: .now() + 5)
-        return result
-    }
-
-    private func deliver(_ content: UNNotificationContent) {
-        guard !finished else { return }
-        finished = true
-        contentHandler?(content)
-        contentHandler = nil
-    }
-
-    /// 走够了就让服务器别再推了（扩展自己也能发请求，别指望 App 醒来）
-    private static func cancelServer(_ url: URL, dev: String) {
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // 扩展里没有 token，只能靠服务器推下来的 dev 字段回报。
-        // restart：这一轮结束，但从此刻起开新一轮 —— 不是彻底停推。
-        // 如果只是 cancel，走够一次之后就再也不提醒了，直到手表重新打开 App。
-        let body = "{\"restart\":1,\"token\":\"" + dev + "\"}"
-        req.httpBody = body.data(using: .utf8)
-        req.timeoutInterval = 4
-        let sem = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
-        _ = sem.wait(timeout: .now() + 3)
-    }
-
-    // MARK: - 撤掉本地备胎
-
-    /// 把本地预排链里「马上就要响」的那几条撤掉。
-    ///
-    /// 只在服务器推送到达时调用 —— 推送是精确的那条，本地那条是备胎。
-    /// 用户不应该在同一分钟里看到两条说同一件事的提醒。
-    /// 撤失败（系统不允许扩展改待发通知）也不要紧：最多多响一条，不会少响。
-    private static func dropLocalChain(around now: Date,
-                                       grace: Double,
-                                       done: @escaping (Int) -> Void) {
+    /// 窗口 `[now - 20, now + grace + 20]`：
+    /// 本地那条排在网格点 + grace，所以它落在窗口上界内；
+    /// 下界留 20 秒容忍推送本身的网络抖动（推送到得比网格点晚一点）。
+    private static func dropLocalChain(around now: Date, grace: Double,
+                                      completion: @escaping () -> Void) {
         let center = UNUserNotificationCenter.current()
-        // 窗口上限按 grace 算，不要拍一个大数：
-        // 本地槽位 i 排在 anchor + i*tick + grace，推送第 i 条在 anchor + i*tick 到。
-        // 所以「同一条」只可能在 [now-90, now+grace+10] 里。
-        // 之前这里写死 +150 秒，tick 调到 1–2 分钟时会把**下一条**一起撤掉，等于漏响。
-        let hi = grace + 10
-        center.getPendingNotificationRequests { reqs in
-            var hit: [String] = []
-            // 看门狗（服务器健康时本地唯一挂着的那条，id 恒为 c0）无条件撤掉：
-            // 它的时刻是「now + 12 分钟」每 tick 滚动出来的，永远落不进下面那个
-            // 时间窗口，只能按 id 认。撤掉之后 App 下个 tick 会重新滚一条新的 ——
-            // 只要推送还在来，它就永远轮不到响。
-            if reqs.contains(where: { $0.identifier == "ws.nudge.c0" }) {
-                hit.append("ws.nudge.c0")
+        center.getPendingNotificationRequests { requests in
+            let lower = now.addingTimeInterval(-20)
+            let upper = now.addingTimeInterval(grace + 20)
+
+            var doomed: [String] = []
+            for r in requests where r.identifier.hasPrefix("ws.nudge.c") {
+                guard let fireAt = r.nextFireDate else { continue }
+                if fireAt >= lower && fireAt <= upper {
+                    doomed.append(r.identifier)
+                }
             }
-            for r in reqs where r.identifier.hasPrefix("ws.nudge.c") {
-                guard let t = r.trigger as? UNTimeIntervalNotificationTrigger,
-                      let at = t.nextTriggerDate() else { continue }
-                let delta = at.timeIntervalSince(now)
-                // 已经过点 90 秒内的（可能正在投递）和未来 hi 秒内的都算同一条
-                if delta >= -90, delta <= hi { hit.append(r.identifier) }
-            }
-            guard !hit.isEmpty else {
-                done(0)
-                return
-            }
-            center.removePendingNotificationRequests(withIdentifiers: hit)
-            done(hit.count)
+
+            guard !doomed.isEmpty else { completion(); return }
+            center.removePendingNotificationRequests(withIdentifiers: doomed)
+
+            // 诊断：撤了几条，用来判断窗口有没有真的命中
+            Self.ping("NSE_DROP", extra: ["n": doomed.count, "grace": Int(grace)])
+            completion()
         }
     }
 
-    /// 给服务器留一行证据：撤掉了几条、扩展到底跑没跑。
-    /// 装到表上以后界面看不见，没有这个就只能靠猜。
-    private static func diag(_ event: String, n: Int) {
-        guard let url = URL(string: "https://watch.webchangming.top/diag") else { return }
+    // MARK: - 走够后让服务端开新一轮
+
+    private static func notifyRestart(token: String?) {
+        guard let token, !token.isEmpty,
+              let url = URL(string: "https://watch.webchangming.top/nudge") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("c7bb1f13a7b29c53e81836d66a6afded", forHTTPHeaderField: "X-Watch-Token")
-        let payload: [String: Any] = [
-            "event": event,
-            "n": n,
-            "ver": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
-            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
-            "device": "watch-nse",
-            "at": ISO8601DateFormatter().string(from: Date()),
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        req.httpBody = data
         req.timeoutInterval = 8
+        req.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["restart": 1, "ws": 1, "token": token])
         URLSession.shared.dataTask(with: req).resume()
+    }
+
+    // MARK: - 诊断
+
+    private static func ping(_ event: String, extra: [String: Any] = [:]) {
+        guard let url = URL(string: "https://watch.webchangming.top/diag") else { return }
+        var body: [String: Any] = ["event": event, "device": "nse", "ts": Date().timeIntervalSince1970]
+        for (k, v) in extra { body[k] = v }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 5
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: req).resume()
+    }
+}
+
+private extension UNNotificationRequest {
+    /// 绝对投递时刻。日历触发器直接给日期；老的时间间隔触发器只能按
+    /// 「现在 + 剩余时长」近似 —— 这正是不再用它的原因。
+    var nextFireDate: Date? {
+        if let cal = trigger as? UNCalendarNotificationTrigger {
+            return cal.nextTriggerDate()
+        }
+        if let t = trigger as? UNTimeIntervalNotificationTrigger {
+            return t.nextTriggerDate()
+        }
+        return nil
     }
 }

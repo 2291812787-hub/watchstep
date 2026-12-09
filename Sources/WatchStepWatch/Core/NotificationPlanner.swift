@@ -41,7 +41,7 @@ final class NotificationPlanner {
     private static let relayKey = "ws.relayArmed"
 
     /// 统一标题。只有「走够了」那条会临时换成别的。
-    static let title = "起来走走"
+    static let title = "该起身走走了"
     /// 一次最多排几条。系统上限是 64，留 2 个给接力（repeats）和测试通知。
     static let maxSlots = 62
 
@@ -250,8 +250,15 @@ final class NotificationPlanner {
                 let floor = prev.addingTimeInterval(Self.chainMinSpacing)
                 if fireAt < floor { fireAt = floor }
             }
-            let delay = max(1, fireAt.timeIntervalSince(now))
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            // 用绝对时刻的日历触发器，不用相对时长。
+            // 理由：UNTimeIntervalNotificationTrigger 只存「相对多少秒」，
+            // 系统不记录它是什么时候开始计时的；通知扩展几小时后被叫起来时
+            // 反推不出真实投递时刻，于是「推送到了就撤掉同时刻的本地那条」
+            // 永远匹配不上（实测 62 个槽位只成功过 1 次）。
+            // 换成日历触发器后，trigger.dateComponents 就是绝对时刻，扩展能精确读写。
+            var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireAt)
+            comps.timeZone = TimeZone.current
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
             let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
             center.add(request, withCompletionHandler: nil)
             scheduled.append(fireAt)
