@@ -633,7 +633,7 @@ final class WatchEngine: ObservableObject {
             } ?? false
             if !(justNudged && !isBackgroundNow()) {
                 NotificationPlanner.shared.fireNow(
-                    body: "已满 \(cfg.targetSteps) 步 · 本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟，重新开始计时",
+                    body: "本轮完成 ✓ 已走够 \(cfg.targetSteps) 步（本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟），重新计时。",
                     title: "走够了",
                     now: now
                 )
@@ -752,7 +752,12 @@ final class WatchEngine: ObservableObject {
         //
         // 只在**服务器这条路不通**时才本地弹。服务器活着时它每 tick 会推一条，
         // 扩展在投递那一刻现查步数、写真实数字；这边再弹就是同一条响两次。
-        if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK {
+        // 4.34：再加一道「链上已经排着就不补」。
+        // 服务器现在整条关掉了（本地是唯一投递者），serverOK 恒为 false；
+        // 只按 serverOK 判断的话，App 每次醒在网格点附近都会 fireNow 一条，
+        // 40 秒后链上那条又响 —— 就是双响。链非空就说明这次催命已经有人负责了。
+        if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK,
+           NotificationPlanner.shared.chainCount == 0 {
             NotificationPlanner.shared.fireNow(
                 body: NudgeText.reminder(
                     targetSteps: cfg.targetSteps,
