@@ -26,7 +26,7 @@ final class StepReader {
 
     /// watchOS 上 CMPedometer 与 CMMotionActivityManager 共用「运动与健身」授权。
     ///
-    /// 这是 2026-12-10 定位到的根：工程从来没调过 requestAuthorization，
+    /// 这是 2026-12-10 定位到的根：工程从来没申请过这个授权，
     /// 于是 queryPedometerData 恒定报 CMError 105（未授权）、步数恒为 0；
     /// 而界面读的是 HealthKit —— 那是另一套权限，所以界面有真实步数、通知却是 0/150。
     func requestAuthorization(completion: (() -> Void)? = nil) {
