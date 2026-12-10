@@ -111,6 +111,8 @@ jobs:
           # altool 找 key 的路径是 ~/.private_keys（不是 ~/.appstoreconnect/private_keys）
           mkdir -p "$HOME/.private_keys"
           printf '%s\n' "$ASC_KEY_B64" | base64 -d > "$HOME/.private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          xcrun altool --upload-app -f wanxin-icon.ipa -t ios \
+          IPA="$PWD/wanxin-icon.ipa"
+          ls -l "$IPA" || { echo "::error::ipa missing"; exit 1; }
+          xcrun altool --upload-app -f "$IPA" -t ios \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" --verbose 2>&1 | tee /tmp/upload.log
           grep -qE "No errors uploading|UPLOAD SUCCEEDED" /tmp/upload.log || { echo "::error::upload failed"; cat /tmp/upload.log; exit 1; }
