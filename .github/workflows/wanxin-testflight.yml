@@ -107,6 +107,6 @@ jobs:
           set -o pipefail
           mkdir -p ~/.appstoreconnect/private_keys
           echo "$ASC_KEY_B64" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
-          xcrun altool --upload-app -f wanxin-icon.ipa -t watchos \
+          xcrun altool --upload-app -f wanxin-icon.ipa \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" 2>&1 | tee /tmp/upload.log
           grep -q "No errors uploading" /tmp/upload.log || { echo "::error::upload failed"; exit 1; }
