@@ -108,7 +108,7 @@ jobs:
           # x3tf 分支没有 build.yml 的 iOS_APP_STORE 导出，用 App Store 的分发证书
           # 直接签（watchOS 目标属于同一 ipa），签名分布证书已验
           rm -f /tmp/X3Watch-tf.ipa
-          zip -qry /tmp/X3Watch-tf.ipa -x "*.DS_Store"
+          zip -qry /tmp/X3Watch-tf.ipa Payload -x "*.DS_Store"
           ls -l /tmp/X3Watch-tf.ipa
 
       - name: 上传到 TestFlight
