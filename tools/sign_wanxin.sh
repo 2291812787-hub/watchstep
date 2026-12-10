@@ -1,5 +1,6 @@
 #!/bin/bash
 # 逐层签名腕信包（纯手表形态：主体就是 watch app）
+# 注意：macOS 自带 /bin/bash 是 3.2，不能用 declare -A / 关联数组
 # 用法: sign_wanxin.sh <app路径> <描述文件目录> <p12> <p12密码>
 set -euo pipefail
 
@@ -8,6 +9,8 @@ PROF_DIR="$2"
 P12="$3"
 P12_PASS="$4"
 KC="build.keychain"
+MAP="/tmp/prof_map.txt"
+: > "$MAP"
 
 echo "== keychain =="
 security create-keychain -p ci "$KC" 2>/dev/null || security unlock-keychain -p ci "$KC"
@@ -21,24 +24,29 @@ IDENT=$(security find-identity -v -p codesigning "$KC" | grep 'Apple Distributio
 echo "identity: $IDENT"
 [ -n "$IDENT" ] || { echo "::error::no Apple Distribution identity"; exit 1; }
 
-# bundleId -> 描述文件
-declare -A PROF_OF
+echo "== 建 bundleId -> profile 映射 =="
 for f in "$PROF_DIR"/*.mobileprovision; do
+  [ -f "$f" ] || continue
   security cms -D -i "$f" > /tmp/pair.plist 2>/dev/null || continue
   aid=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/pair.plist 2>/dev/null || true)
   [ -n "$aid" ] || continue
-  PROF_OF["${aid#*.}"]="$f"
-  echo "profile: ${aid#*.} -> $(basename "$f")"
+  bid="${aid#*.}"
+  echo "$bid|$f" >> "$MAP"
+  echo "  $bid -> $(basename "$f")"
 done
 
+profile_for() {
+  # $1 = bundle id, 输出描述文件路径
+  grep -F "$1|" "$MAP" | head -1 | cut -d'|' -f2-
+}
+
 sign_bundle() {
-  local b="$1"
-  local bid
+  local b="$1" bid prof
   bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$b/Info.plist")
-  local prof="${PROF_OF[$bid]:-}"
+  prof=$(profile_for "$bid")
   if [ -z "$prof" ]; then
     echo "::error::no profile for bundle id: $bid"
-    printf '  available: %s\n' "${!PROF_OF[@]}"
+    cut -d'|' -f1 "$MAP" | sed 's/^/  available: /'
     exit 1
   fi
   security cms -D -i "$prof" > /tmp/ent_src.plist
@@ -50,15 +58,15 @@ sign_bundle() {
 }
 
 echo "== 从内往外签 =="
-# 1) 所有 appex（最内层）
-for x in $(find "$APP" -name '*.appex' -type d); do
-  sign_bundle "$x"
-done
-# 2) 嵌套的 .app（纯手表形态通常没有，但保留以防）
-for x in $(find "$APP" -name '*.app' -type d | grep -v "^$APP$"); do
-  sign_bundle "$x"
-done
-# 3) 主体
+find "$APP" -name '*.appex' -type d > /tmp/appex.txt
+find "$APP" -name '*.app' -type d | grep -v "^${APP}$" > /tmp/inner.txt || true
+
+if [ -s /tmp/appex.txt ]; then
+  while read -r x; do sign_bundle "$x"; done < /tmp/appex.txt
+fi
+if [ -s /tmp/inner.txt ]; then
+  while read -r x; do sign_bundle "$x"; done < /tmp/inner.txt
+fi
 sign_bundle "$APP"
 
 echo "== verify =="
