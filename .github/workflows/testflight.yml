@@ -1,0 +1,126 @@
+name: TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 'CFBundleVersion (build number, 必须比上一版大)'
+        required: true
+        default: '100'
+      method:
+        description: 'export method'
+        required: false
+        default: 'app-store-connect'
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -e
+          brew install xcodegen
+          xcodebuild -version
+
+      - name: Import distribution certificate
+        env:
+          CERT_P12_B64: ${{ secrets.CERT_P12_B64 }}
+          CERT_P12_PASSWORD: ${{ secrets.CERT_P12_PASSWORD }}
+        run: |
+          set -e
+          KC="$RUNNER_TEMP/app.keychain-db"
+          security create-keychain -p pass "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p pass "$KC"
+          echo "$CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$CERT_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k pass "$KC" > /dev/null
+          security list-keychains -d user -s "$KC"
+          security find-identity -v -p codesigning "$KC"
+
+      - name: Install provisioning profiles
+        env:
+          PROFILES_TARBALL_B64: ${{ secrets.PROFILES_TARBALL_B64 }}
+        run: |
+          set -e
+          DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$DIR"
+          echo "$PROFILES_TARBALL_B64" | base64 --decode > /tmp/profiles.tgz
+          tar xzf /tmp/profiles.tgz -C "$DIR"
+          ls -la "$DIR"
+
+      - name: Generate signed project
+        run: |
+          set -e
+          python3 tools/tf_signing.py "${{ inputs.build }}" project.yml
+          xcodegen generate --spec project-tf.yml
+          grep -c "PROVISIONING_PROFILE_SPECIFIER" WatchStep.xcodeproj/project.pbxproj || true
+
+      - name: Archive
+        run: |
+          set -e
+          xcodebuild -project WatchStep.xcodeproj -scheme WatchStep -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=M9J47QVZX7 \
+            archive > "$RUNNER_TEMP/archive.log" 2>&1 || { tail -80 "$RUNNER_TEMP/archive.log"; exit 1; }
+          tail -15 "$RUNNER_TEMP/archive.log"
+
+      - name: Export IPA
+        run: |
+          set -e
+          /usr/bin/python3 - "$RUNNER_TEMP/ExportOptions.plist" "${{ inputs.method }}" <<'PY'
+          import plistlib, sys
+          opts = {
+              "method": sys.argv[2],
+              "teamID": "M9J47QVZX7",
+              "signingStyle": "manual",
+              "signingCertificate": "Apple Distribution",
+              "uploadSymbols": True,
+              "destination": "export",
+              "provisioningProfiles": {
+                  "top.webchangming.step": "WatchStep AS app",
+                  "top.webchangming.step.watchkitapp": "WatchStep AS watchkitapp",
+                  "top.webchangming.step.watchkitapp.widget": "WatchStep AS widgets",
+                  "top.webchangming.step.watchkitapp.NotificationService": "WatchStep AS NotificationService",
+              },
+          }
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(opts, f)
+          print(open(sys.argv[1]).read())
+          PY
+          mkdir -p "$RUNNER_TEMP/out"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            -exportPath "$RUNNER_TEMP/out" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            > "$RUNNER_TEMP/export.log" 2>&1 || { tail -60 "$RUNNER_TEMP/export.log"; exit 1; }
+          tail -10 "$RUNNER_TEMP/export.log"
+          ls -l "$RUNNER_TEMP/out"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -e
+          mkdir -p "$HOME/private_keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          IPA=$(ls "$RUNNER_TEMP"/out/*.ipa | head -1)
+          echo "uploading $IPA"
+          xcrun altool --upload-app -f "$IPA" -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose 2>&1 | tail -40
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tf-logs
+          path: |
+            ${{ runner.temp }}/archive.log
+            ${{ runner.temp }}/export.log
+          if-no-files-found: ignore
