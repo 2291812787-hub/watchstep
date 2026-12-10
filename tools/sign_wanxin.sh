@@ -1,5 +1,5 @@
 #!/bin/bash
-# 逐层签名腕信包（纯手表形态）
+# 逐层签名腕信包（纯手表形态：主体就是 watch app）
 # 用法: sign_wanxin.sh <app路径> <描述文件目录> <p12> <p12密码>
 set -euo pipefail
 
@@ -17,70 +17,52 @@ security import "$P12" -k "$KC" -P "$P12_PASS" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KC" >/dev/null
 security list-keychains -d user -s "$KC" $(security list-keychains -d user | sed 's/"//g')
 
-echo "== identity =="
 IDENT=$(security find-identity -v -p codesigning "$KC" | grep 'Apple Distribution' | head -1 | sed -E 's/.*"(.*)".*/\1/')
 echo "identity: $IDENT"
-[ -n "$IDENT" ] || { echo "no Apple Distribution identity"; exit 1; }
+[ -n "$IDENT" ] || { echo "::error::no Apple Distribution identity"; exit 1; }
 
-pick_profile() {
-  local kw="$1"
-  ls "$PROF_DIR" | grep -i "$kw" | head -1
-}
-
-ent_from_profile() {
-  local prof="$PROF_DIR/$1" out="$2"
-  security cms -D -i "$prof" > /tmp/p.plist
-  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' /tmp/p.plist > "$out"
-}
-
-bundle_id_of() {
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"
-}
+# bundleId -> 描述文件
+declare -A PROF_OF
+for f in "$PROF_DIR"/*.mobileprovision; do
+  security cms -D -i "$f" > /tmp/pair.plist 2>/dev/null || continue
+  aid=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/pair.plist 2>/dev/null || true)
+  [ -n "$aid" ] || continue
+  PROF_OF["${aid#*.}"]="$f"
+  echo "profile: ${aid#*.} -> $(basename "$f")"
+done
 
 sign_bundle() {
-  local b="$1" kw="$2"
-  local prof_name; prof_name=$(pick_profile "$kw")
-  [ -n "$prof_name" ] || { echo "profile for '$kw' not found"; exit 1; }
-  local top_id; top_id=$(bundle_id_of "$b")
-  security cms -D -i "$PROF_DIR/$prof_name" > /tmp/p.plist
-  local prof_appid; prof_appid=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/p.plist)
-  local id_in_prof="${prof_appid#*.}"
-  if [ "$top_id" != "$id_in_prof" ]; then
-    echo "::error::bundle id mismatch: $top_id vs $id_in_prof ($prof_name)"
+  local b="$1"
+  local bid
+  bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$b/Info.plist")
+  local prof="${PROF_OF[$bid]:-}"
+  if [ -z "$prof" ]; then
+    echo "::error::no profile for bundle id: $bid"
+    printf '  available: %s\n' "${!PROF_OF[@]}"
     exit 1
   fi
-  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' /tmp/p.plist > /tmp/ent.plist
-  cp "$PROF_DIR/$prof_name" "$b/embedded.mobileprovision"
-  echo ">> sign $top_id with $prof_name"
+  security cms -D -i "$prof" > /tmp/ent_src.plist
+  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' /tmp/ent_src.plist > /tmp/ent.plist
+  cp "$prof" "$b/embedded.mobileprovision"
+  echo ">> sign $bid  <- $(basename "$prof")"
   /usr/bin/codesign -f -s "$IDENT" --keychain "$KC" \
     --entitlements /tmp/ent.plist --generate-entitlement-der "$b"
 }
 
-echo "== 先签最内层 =="
-# 1) Widget / NotificationService (appex)
-for x in "$APP"/PlugIns/*.appex; do
-  [ -d "$x" ] || continue
-  case "$(bundle_id_of "$x")" in
-    *widgets)      sign_bundle "$x" widgets ;;
-    *NotificationService) sign_bundle "$x" NotificationService ;;
-    *) echo "skip $x" ;;
-  esac
+echo "== 从内往外签 =="
+# 1) 所有 appex（最内层）
+for x in $(find "$APP" -name '*.appex' -type d); do
+  sign_bundle "$x"
 done
-
-# 2) 内嵌 watch app（如果有嵌套的 /Watch）
-for w in "$APP"/Watch/*.app; do
-  [ -d "$w" ] || continue
-  sign_bundle "$w" watchkitapp
+# 2) 嵌套的 .app（纯手表形态通常没有，但保留以防）
+for x in $(find "$APP" -name '*.app' -type d | grep -v "^$APP$"); do
+  sign_bundle "$x"
 done
-
 # 3) 主体
-sign_bundle "$APP" app
+sign_bundle "$APP"
 
 echo "== verify =="
-/usr/bin/codesign -dv --verbose=2 "$APP" 2>&1 | grep -E 'Authority|Identifier'
-find "$APP" -maxdepth 3 \( -name '*.appex' -o -name '*.app' \) -type d | while read -r b; do
-  echo "-- $(bundle_id_of "$b")"
-  /usr/bin/codesign -dv "$b" 2>&1 | grep -E 'Authority=|Identifier=' | head -2
-done
+/usr/bin/codesign -dv --verbose=2 "$APP" 2>&1 | grep -E 'Authority|Identifier|TeamIdentifier' || true
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tail -6 || true
 
 echo "== ok =="
