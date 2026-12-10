@@ -1035,7 +1035,7 @@ final class WatchEngine: ObservableObject {
         //                watchdogGap 就自己顶上一条，不会全静默。
         //   · 推送不在 → 本地排满，正文是排程快照（会在 next tick 重写）。
         // 任何一刻系统里只有一个可能响的投递者。
-        let pushAlive = !Self.remoteNudgeOnly && NudgePush.shared.pushAlive(maxAge: watchdogGap)
+        let pushAlive = !Self.remoteNudgeOnly && NudgePush.shared.pushAlive(maxAge: Self.watchdogGap)
         let localFires: [Date]
         if pushAlive {
             localFires = [now.addingTimeInterval(Self.watchdogGap)]
