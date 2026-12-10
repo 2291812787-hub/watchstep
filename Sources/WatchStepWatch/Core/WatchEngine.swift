@@ -459,7 +459,24 @@ final class WatchEngine: ObservableObject {
             return
         }
 
-        // 纯步数变化：3 分钟一次。
+        // 用户刚抬腕点进 App：这一下必须立刻刷新表盘。
+        //
+        // 2026-12-10 用户报的：「点到主页面再退出来，它不会同步更新」。
+        // 原因就是下面那道 180 秒节流 —— 回来时快照写了，但 reload 被
+        // 「距上次不到 3 分钟」挡掉了，于是表盘要等系统下次来问（约 15 分钟）
+        // 或者等下一条通知把它顺手带醒。用户点进点出多少次都没用。
+        //
+        // 抬腕进来是**明确的、用户发起的**一次交互，而且不频繁（一小时几次），
+        // 多花一次额度的代价远小于"点了也不更新"的体验损失。
+        if isBackgroundNow() == false {
+            lastWidgetReload = now
+            lastWidgetReloadAt = now
+            widgetReloadCount += 1
+            WidgetCenter.shared.reloadTimelines(ofKind: "WatchStepComplication")
+            return
+        }
+
+        // 纯步数变化（后台）：3 分钟一次。
         //
         // 60 秒那一版是每小时 60 次，加上表盘自己的兜底约 40 次，
         // 一小时一百多次 —— 远超系统给一块复杂功能的额度，结果就是

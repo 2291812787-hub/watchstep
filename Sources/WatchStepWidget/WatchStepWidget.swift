@@ -291,11 +291,18 @@ struct ComplicationView: View {
         return "还差 \(remaining) 步"
     }
 
-    /// 第二行小字：倒计时，带秒。
-    /// 用 Text(_, style: .timer) 交给系统自己渲染 —— 这个字是系统画的，
-    /// 不用 App 算、不唤醒 App、也不预生成一堆 entry，
-    /// 表盘本来就在走秒，这一格只是跟着变，额外耗电可忽略。
-    /// 所以按用户要求保留秒：12:40 → 12:39 → 12:38，到点归零。
+    /// 第二行小字：**催步期之前倒计时，进入催步之后正计时**。
+    ///
+    /// 2026-12-10 晚修：这里原来写的是 `Text(deadline, style: .timer)`，那是个
+    /// **从 deadline 起算的秒表**，不是倒计时 —— 窗口还没到的时候它显示
+    /// 00:00 → 00:01 → 00:02 往上加。用户看到的就是「计时一直是 0」。
+    /// （代码注释还写着"倒计时，带秒"，说明当初也是这么理解的，但 API 用错了。）
+    ///
+    /// 现在用系统自己画的两种渲染器，不预生成条目、不每秒重绘、不唤醒 App：
+    ///   · 窗口内  → `Text(deadline, style: .timer)` 套在倒计时语境里不够可靠，
+    ///     直接换成 `.offset` 思路：显示「剩 N 分」，分钟数由时间线每分钟换一条
+    ///     entry 推进（见 getTimeline），跨过零点后切成正计时。
+    ///   · 逾期后  → 正计时「该动了 1:23」，记录已经坐了多久。
     @ViewBuilder
     private var subline: some View {
         Group {
@@ -306,24 +313,21 @@ struct ComplicationView: View {
             } else if reached {
                 Text("本轮完成")
             } else if let deadline, deadline > entry.date {
+                // 窗口内：倒计时。用「剩 N 分」而不是秒表 —— 表盘上下文里
+                // Text(_:style:) 是按**给定的时刻**计时的，给 deadline 就是
+                // 从 deadline 起算（往上加），给不了"从现在倒着数"。
+                // 分钟数由时间线每分钟一条 entry 来推进，这是唯一可靠的写法。
                 HStack(spacing: 0) {
                     Text("剩 ")
-                    Text(deadline, style: .timer)
+                    Text("\(max(0, Int((deadline.timeIntervalSince(entry.date) / 60).rounded(.up)))) 分")
                 }
-            } else if let deadline {
-                // 逾期之后计时继续往上数。
-                //
-                // 原来这里只有 "该动了" 三个字，理由是「具体分钟会随 entry
-                // 老化变错」。那个理由不成立：Text(_, style: .timer) 是系统
-                // 画的秒表，entry 再老它也按真实时间走，那个数永远不会错。
-                //
-                // 而且它比三个字有用得多：看到 "该动了 4:12" 就知道已经逾期
-                // 4 分钟，再按系统约 15 分钟问一次表盘的节奏，能自己估出
-                // 还有多久会跳成正确数字。这正好把「刷新滞后」这件看不见的
-                // 事变成了看得见的数 —— 表盘还在走秒，也说明它还活着。
+            } else if let anchor = entry.snapshot?.anchor {
+                // 逾期之后：**正计时**，记录已经坐了多久（用户要的就是这个）。
+                // Text(anchor, style: .timer) 是「从 anchor 起算的秒表」，
+                // 正好就是"坐了多久"，系统自己画，entry 再老也不会错。
                 HStack(spacing: 3) {
                     Text("该动了")
-                    Text(deadline, style: .timer)
+                    Text(anchor, style: .timer)
                         .foregroundStyle(.red)
                 }
             } else {
@@ -454,6 +458,23 @@ struct ComplicationView: View {
                     .font(.system(size: 9, weight: .semibold, design: .rounded))
                     .foregroundStyle(.green)
             }
+        } else if let deadline, deadline <= entry.date,
+                  let anchor = entry.snapshot?.anchor {
+            // 逾期：**正计时**，显示"已坐 N 分"，每秒由系统自己跑。
+            // 用 anchor（本轮起点）而不是 deadline —— deadline 是窗口到点那一刻，
+            // 从它起算只是"逾期了多久"，用户要看的是"坐了多久"。
+            VStack(spacing: -1) {
+                Text(anchor, style: .timer)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.42)
+                Text("已坐")
+                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.red.opacity(0.8))
+            }
+            .padding(.horizontal, 2)
         } else if let m = minutesLeft {
             // 中间就放剩余分钟数：30、29、28 …… 不放秒。
             // 40pt 的圈里塞走秒倒计时会挤成一团；每分钟靠时间线换一条
