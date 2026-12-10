@@ -24,23 +24,24 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version
 
-      - name: Build unsigned iOS shell (embeds watch app)
+      - name: Archive unsigned iOS shell (embeds watch app)
         run: |
           set -o pipefail
           cd wanxin
-          # App Store 要的是 iOS 壳 + 内嵌 Watch/手表app，所以构建壳 scheme
+          # 用 archive 而不是 build：archive 会按每个 target 自己的 SDKROOT 构建，
+          # watch 扩展才会用 watchOS SDK。build + -destination 会把它们全压成 iOS。
           xcodebuild -project OpiConnect.xcodeproj -scheme OpiConnect \
             -configuration Release -destination 'generic/platform=iOS' \
-            -sdk iphoneos \
+            -archivePath ../out/OpiConnect.xcarchive \
             -derivedDataPath ../out/dd \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" build 2>&1 | tail -40
+            DEVELOPMENT_TEAM="" archive 2>&1 | tail -40
 
       - name: Locate app bundle
         id: loc
         run: |
           set -e
-          APP=$(find out/dd/Build/Products -maxdepth 2 -name 'OpiConnect.app' -type d | head -1)
+          APP=$(find out/OpiConnect.xcarchive/Products/Applications -maxdepth 1 -name 'OpiConnect.app' -type d | head -1)
           [ -n "$APP" ] || { echo "::error::watch app not found"; find out/dd/Build/Products -maxdepth 3 -name '*.app'; exit 1; }
           echo "found: $APP"
           find "$APP" -maxdepth 3 \( -name '*.app' -o -name '*.appex' \) | sort
