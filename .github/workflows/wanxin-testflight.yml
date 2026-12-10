@@ -35,7 +35,9 @@ jobs:
             -archivePath ../out/OpiConnect.xcarchive \
             -derivedDataPath ../out/dd \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" archive 2>&1 | tail -20
+            DEVELOPMENT_TEAM="" archive > ../out/archive.log 2>&1 || {
+              echo "::error::archive failed"; tail -60 ../out/archive.log; exit 1; }
+          tail -5 ../out/archive.log
 
       - name: Package unsigned ipa
         id: pkg
@@ -120,6 +122,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wanxin-tf-ipa
-          path: ${{ runner.temp }}/Wanxin-tf.ipa
+          name: wanxin-tf-out
+          path: |
+            ${{ runner.temp }}/Wanxin-tf.ipa
+            unsigned.ipa
           if-no-files-found: ignore
