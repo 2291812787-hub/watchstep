@@ -11,6 +11,10 @@ on:
         description: "Pure watch app form (fast notifications, TestFlight only)"
         type: boolean
         default: true
+      upload:
+        description: "Upload to TestFlight (false = sign only)"
+        type: boolean
+        default: true
 
 concurrency:
   group: testflight
@@ -91,6 +95,7 @@ jobs:
           ls -l "$RUNNER_TEMP/WatchStep-tf.ipa"
 
       - name: Upload to TestFlight
+        if: ${{ inputs.upload }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
