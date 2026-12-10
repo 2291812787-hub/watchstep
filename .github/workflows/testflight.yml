@@ -60,25 +60,26 @@ jobs:
           ls "$DIR"
           DEST="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$DEST"
-          for f in "$DIR"/*.mobileprovision; do
-            uuid=$(security cms -D -i "$f" | plutil -extract UUID raw -o - -)
-            cp "$f" "$DEST/$uuid.mobileprovision"
-            echo "installed $uuid <- $(basename "$f")"
-          done
-          PROFILE_DIR="$DIR" >> "$GITHUB_ENV"
+          cp "$DIR"/*.mobileprovision "$DEST"/
+          ls -1 "$DEST"
 
       - name: Repack and sign for distribution
         env:
           ASCII_PWD: ${{ secrets.CERT_P12_PASSWORD }}
+          PROFILES_TARBALL_B64: ${{ secrets.PROFILES_TARBALL_B64 }}
         run: |
           set -e
+          mkdir -p "$RUNNER_TEMP/profiles"
+          echo "$PROFILES_TARBALL_B64" | base64 --decode > "$RUNNER_TEMP/profiles.tgz"
+          tar xzf "$RUNNER_TEMP/profiles.tgz" -C "$RUNNER_TEMP/profiles"
+          ls "$RUNNER_TEMP/profiles"
           IDENTITY="Apple Distribution: congcong huang (M9J47QVZX7)"
           WATCH_FLAG=""
           if [ "${{ inputs.watch_only }}" = "true" ]; then WATCH_FLAG="--watch-only"; fi
           python3 tools/repack_tf.py \
             --ipa /tmp/cib/WatchStep.ipa \
             --out "$RUNNER_TEMP/WatchStep-tf.ipa" \
-            --profiles "$PROFILE_DIR" \
+            --profiles "$RUNNER_TEMP/profiles" \
             --identity "$IDENTITY" \
             --container-id top.webchangming.step \
             --build "${{ inputs.build }}" \
