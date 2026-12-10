@@ -56,24 +56,21 @@ final class NudgePush {
         }
     }
 
-    /// 推送这条路**确定在用**：既 POST 得出去，也**真收到过**推送。
+    /// 推送这条路**确定在用**：最近一次 `plan()` POST 拿到了 2xx。
     ///
-    /// `maxAge` 之内收到过一条才算在用。
+    /// ⚠️ 2026-12-10 深夜改。原来这里靠扩展写入的 `ws.lastPushAt` 做判据，
+    /// **但扩展和主 App 没有共享 UserDefaults（没有 App Group 授权）**，
+    /// 扩展写的是它自己的容器，主 App 永远读不到 —— 于是那个键永远是 nil，
+    /// `pushAlive` 永远是 false，本地永远接管。
+    /// **这就是"本地一个都压不下去"的根因**（`/diag` 里 23:08~23:17 每条
+    /// 都有 NSE_FIRED 证明扩展在跑，本地却照样排）。
     ///
-    /// ⚠️ 2026-12-10 晚改：以前「从没收到过」时返回 **true**（理由是"刚装，
-    /// 别一开机就排满 62 条"）。那是错的 —— 它等于在没有任何证据的情况下
-    /// 把命全押给服务器。用户 4.28 那版的哑就是这种单点依赖造成的：
-    /// 只要扩展因为任何原因没被调起，`lastPushAt` 永远是空的，本地又零排，
-    /// 于是**没有任何东西在投递**，而代码自己还以为一切正常。
-    ///
-    /// 现在反过来：**没证据就当不在**，本地接管。代价是：推送真在跑、
-    /// 但回执还没落盘的极短窗口里会双响一次 —— 用户明确说"多响一次也能接受"，
-    /// 而"不响"是不可接受的。
+    /// 现在换成主 App 自己一手就能拿到的证据：`plan()` 每轮 tick 都 POST 到
+    /// 服务器，拿到 2xx 就说明服务器活着、地址通、我们能推。`serverOK` 记的就是它。
+    /// 服务器活着 → 它每 tick 都在推；本地不再重复投递。
     func pushAlive(maxAge: TimeInterval) -> Bool {
         guard serverOK else { return false }
-        guard let last = UserDefaults.standard.object(forKey: Self.lastPushKey) as? Date else {
-            return false          // 从来没有推送回执 → 服务器这条路没被证明过
-        }
+        guard let last = lastPlanAt else { return false }
         return Date().timeIntervalSince(last) <= maxAge
     }
 

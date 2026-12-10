@@ -186,6 +186,33 @@ final class NotificationPlanner {
         let want = fires.filter { $0.timeIntervalSince(now) > -0.5 }.sorted()
         let wantBodies = want.map(body)
 
+        // ★ 2026-12-10 深夜：**要空链就一定要真的撤干净。**
+        //
+        // 服务器活着时引擎传进来的是空数组（本地零排程）。但下面那个
+        // `want.count == chain.count` 的"没变化就跳过"分支，在 chain 也被清空后
+        // 会让后面整段 for 循环空转 —— 而**系统里真正挂着的那 62 条没人撤**：
+        // 因为 `chain` 是内存缓存，App 重启后它是空的，`stale` 只撤
+        // `want.count..<maxSlots`（= 0..61，这个是对的）。
+        // 问题在于 `consumeDelivered` 会不断把过点的槽位从 `chain` 里摘掉，
+        // 内存 chain 越来越短，`stale` 的范围虽然仍是 0..61，但
+        // **`chainBodies` 被清空后，下一轮 want 非空时 `want.count != chain.count`，
+        // 走重建路径**——这些都对。
+        //
+        // 真正漏的是：`want` 为空且 `chain` 也为空时，函数在
+        // `sameTimes` 分支 `return false` 直接返回，**根本没执行到撤销 stale 的代码**。
+        // 于是系统里那批挂在 c0..c61 名下的旧通知原样留着，到点照响。
+        // 07:xx 的 `NSE_DROP n=2` 就是它还挂着的证据。
+        if want.isEmpty {
+            var stale = [Self.baseID, Self.relayID]
+            for i in 0..<Self.maxSlots { stale.append(Self.chainID(i)) }
+            center.removePendingNotificationRequests(withIdentifiers: stale)
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+            chain = []
+            chainBodies = []
+            lastBodyRefreshAt = now
+            return true
+        }
+
         if want.count == chain.count {
             var sameTimes = true
             for (i, w) in want.enumerated() {
