@@ -1,0 +1,16 @@
+// Forks / contributors: put your own DEVELOPMENT_TEAM and BUNDLE_PREFIX in Local.xcconfig (git-ignored).
+// "//" starts a comment in xcconfig; write it as /$()/ when needed inside a value.
+
+BUNDLE_PREFIX = top.webchangming
+DEVELOPMENT_TEAM =
+APP_GROUP = group.$(BUNDLE_PREFIX).opiconnect
+// Relay base URL of server/index.mjs.
+// Bare-IP HTTP on purpose: the Shanghai ECS is not ICP-filed, so any domain Host
+// on :80/:8080 is answered with 403 by Aliyun's inspector. A bare IP is not
+// inspected, and skipping DNS makes it marginally faster than a filed domain.
+RELAY_URL = http:/$()/47.102.104.164
+CODE_SIGN_STYLE = Automatic
+MARKETING_VERSION = 1.1
+CURRENT_PROJECT_VERSION = 1
+SWIFT_VERSION = 5.0
+#include? "Local.xcconfig"
