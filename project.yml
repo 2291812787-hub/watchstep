@@ -44,6 +44,12 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 2026-12-10 上传校验：「WatchStep.app」缺这两条用途串。
+        # 壳自己没代码，但 healthkit 权限在宿主上，校验按宿主实体看。
+        INFOPLIST_KEY_NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
+        INFOPLIST_KEY_NSHealthUpdateUsageDescription: 不写入任何健康数据；申请写入权限仅用于满足系统要求，数据只留在本机。
+        INFOPLIST_KEY_NSMotionUsageDescription: 读取步数，用于判断你有没有走动。
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器。
         CODE_SIGNING_ALLOWED: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "Apple Distribution"
@@ -92,6 +98,9 @@ targets:
         NSMotionUsageDescription: 读取步数，用于判断你这两天有没有走动。
         # 手表自己读睡眠必须声明这一条，否则 requestAuthorization 立刻失败。
         NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
+        # 2026-12-10 TestFlight 上传被拒：代码引用了 HKHealthStore 的写接口，
+        # 即使我们不写数据，Info.plist 也必须给理由串，否则上传校验不过。
+        NSHealthUpdateUsageDescription: 不写入任何健康数据；申请写入权限仅用于满足系统对读取步数/睡眠数据的调用要求，数据只留在本机。
         NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器，把每天走的步数传上去。
         # 【4.15 关键修复】必须声明 NSLocalNetworkUsageDescription。
         #
@@ -184,6 +193,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # 和小组件同一个坑：扩展里用 CMPedometer 必须声明，否则进程被直接终止
         NSMotionUsageDescription: 读取步数，用于把提醒里的数字算成此刻真实的剩余步数。
+        # 2026-12-10 上传校验要求每个 bundle 的 Info.plist 都有它。
+        CFBundleDisplayName: 催步
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
