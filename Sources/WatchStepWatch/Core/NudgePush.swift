@@ -60,7 +60,7 @@ final class NudgePush {
     ///
     /// `maxAge` 之内收到过一条就算在用。取 3 个 tick（至少 10 分钟，
     /// 至多一个较长间隔）—— 比它更久没收到，就是路断了，本地必须顶上。
-    var pushAlive(maxAge: TimeInterval) -> Bool {
+    func pushAlive(maxAge: TimeInterval) -> Bool {
         guard serverOK else { return false }
         guard let last = UserDefaults.standard.object(forKey: Self.lastPushKey) as? Date else {
             // 从没收到过：可能是刚装、也可能一直推不过来。给一个宽限期
