@@ -34,6 +34,15 @@ final class NudgePush {
         return _serverOK
     }
 
+    /// 最近一次**真收到推送**的时刻。由通知扩展写入（WatchStepNSE）。
+    ///
+    /// 为什么不直接用 `serverOK`：它只说明「我们 POST 得出去」，说明不了
+    /// 「服务器真在推、APNs 真送到了」。服务器进程死了但端口没死、证书过期、
+    /// 设备 token 失效 —— 这几种 serverOK 全是 true，却一条都推不过来。
+    /// 有了这个时刻，本地链就能判断「推送是不是真的在投」，而不是猜。
+    /// 扩展和主 App 写入的是同一个 UserDefaults（同一 App 组），所以能用。
+    static let lastPushKey = "ws.lastPushAt"
+
     private func noteHealth(_ ok: Bool) {
         healthLock.lock()
         let changed = (_serverOK != ok)
@@ -45,6 +54,21 @@ final class NudgePush {
         if changed {
             DispatchQueue.main.async { WatchEngine.shared.tick(force: true) }
         }
+    }
+
+    /// 推送这条路**真的在用**：既 POST 得出去，也真收到过推送。
+    ///
+    /// `maxAge` 之内收到过一条就算在用。取 3 个 tick（至少 10 分钟，
+    /// 至多一个较长间隔）—— 比它更久没收到，就是路断了，本地必须顶上。
+    var pushAlive(maxAge: TimeInterval) -> Bool {
+        guard serverOK else { return false }
+        guard let last = UserDefaults.standard.object(forKey: Self.lastPushKey) as? Date else {
+            // 从没收到过：可能是刚装、也可能一直推不过来。给一个宽限期
+            // （`maxAge` 的两倍），期内按「在」处理 —— 一开机就排满 62 条
+            // 才是灾难，那正是 4.34 里"链上排着就不补"想遮住的东西。
+            return true
+        }
+        return Date().timeIntervalSince(last) <= maxAge
     }
 
     func token() -> String? {

@@ -24,17 +24,18 @@ final class WatchEngine: ObservableObject {
     /// 否则推送还没到、本地就先弹了，紧接着又来一条。
     static let chainGrace: TimeInterval = 40
 
-    /// 服务器健康时，本地只留这一条「滚动看门狗」，排在 now + 这么久之后。
+    /// 服务器推送存活时，本地只留这一条「看门狗」，排在 now + 这么久之后。
     ///
     /// 为什么不再并行排 62 条：4.31 让本地链和服务器推送**同时**在跑，靠 NSE
     /// 在推送到达时按时间窗口撤掉同刻槽位。实测撤不掉 —— 每轮 tick 都会因为
     /// 槽位下标漂移、逾期丢弃、25 秒最小间隔压缩而重排，实际 fireAt 早就不在
     /// anchor+i*tick+grace 的网格上了，窗口算不中。结果用户每条提醒都看到两份。
+    /// 那个方向的天花板就在这里，2026-12-10 改成下面这样。
     ///
     /// 现在的规矩：同一时刻系统里只允许存在一条「可能响」的本地通知。
-    ///   · 服务器活着 → 只有这条看门狗，每秒 tick 都会把它往后滚，永远轮不到它响；
-    ///     任何一条推送到达时 NSE 也会顺手把它撤掉。
-    ///   · 服务器不通 → 立刻改排满 62 条，那时没有推送，不可能重复。
+    ///   · 推送在（POST 通 + 近期真收到过推送）→ 只有这条看门狗，每次 tick 都把它
+    ///     往后滚，永远轮不到它响；任何一条推送到达时 NSE 也会顺手把它撤掉。
+    ///   · 推送不在 → 立刻改排满 62 条，那时没有推送，不可能重复。
     /// 只有「推送停了」+「App 也冻住了」两个条件同时成立，看门狗才会响一次 ——
     /// 正好补上「服务器死了就全静默」这个洞。
     static let watchdogGap: TimeInterval = 12 * 60
@@ -603,9 +604,13 @@ final class WatchEngine: ObservableObject {
 
             AnchorStore.shared.reset(to: now)
             StepReader.shared.invalidateCache()
-            // 走够了不能把服务器 cancel 掉 —— 它现在是本地链的数据源，
-            // 停了之后下一轮就没有精确步数可改写。
+            // 走够了不能把服务器 cancel 掉 —— 它是「准数字」的唯一来源，
+            // 停了之后下一轮通知正文就退回排程快照。
             // 用新 anchor 重开一轮：服务端会把首次推送排到 window 之后。
+            //
+            // 锚点必须是 `now`（= 判定走够的那一刻，也是 reset 写进 AnchorStore 的值），
+            // **不是** `effAnchor`。2026-12-10 之前这里用的是 `now`，但 `reconcile`
+            // 那条 `plan` 用的是 `anchor`（判定起点），两个网格差一步就是一次双响。
             NudgePush.shared.plan(anchor: now, target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
                                   windowMinutes: cfg.windowMinutes,
@@ -629,19 +634,23 @@ final class WatchEngine: ObservableObject {
             // 至于"fireNow 被 minGap 挡掉时旧条还挂着"—— 挂着比空着好：
             // 屏幕上始终有一条我方的通知，用户不会以为提醒停了。
 
-            // 25 秒内刚被催过，就只更新界面、不再弹第二条。
+            // 刚被催过不久，就只更新界面、不再弹第二条。
             //
             // 这是「前一条说还差 8 步、马上又来一条说走满了」的根源：
-            // 预排链那条是系统**准时**弹的，弹的时候 App 还在睡；
+            // 预排链那条 / 服务器推送那条是**准时**弹的，弹的时候 App 还在睡；
             // App 醒过来一读步数发现已经够了，于是又发一条「已满」。
             // 两条消息本身各自都对，凑在一起就是自打嘴巴。
             //
-            // 前台时用户正看着屏幕，界面会立刻变成「已满 / 新一轮」，
-            // 加上成功震动已经足够清楚；后台才真正需要那条通知。
+            // 2026-12-10 修的：原来条件是 `justNudged && !isBackgroundNow()`，
+            // 只有**前台**才抑制 —— 后台恰恰是最常见的情形（用户正在走路，
+            // 屏幕熄着，App 被唤醒），于是后台每次都补发，双响就是这么来的。
+            // 现在不分前后台：`dedupeGap` 之内一律只改界面。
+            // 走够这件事本身有成功触感 + 界面文案，不缺这一个横幅。
+            let quietGap = Self.dedupeGap(cfg)
             let justNudged = AnchorStore.shared.lastNudgeAt.map {
-                now.timeIntervalSince($0) < 25
+                now.timeIntervalSince($0) < quietGap
             } ?? false
-            if !(justNudged && !isBackgroundNow()) {
+            if !justNudged {
                 NotificationPlanner.shared.fireNow(
                     body: "本轮完成 ✓ 已走够 \(cfg.targetSteps) 步（本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟），重新计时。",
                     title: "走够了",
@@ -719,7 +728,8 @@ final class WatchEngine: ObservableObject {
             longestIdle = AnchorStore.shared.longestIdle
 
             // 把这一轮交给服务器：它按 tick 推，通知扩展在弹出那一刻现查步数。
-            // 这一步和本地预排的通知并存 —— 哪条先到都是真数字。
+            // 服务器在，本地链就只留一条看门狗（见 reconcile）；服务器不在，
+            // 本地排满 62 条兜底 —— 两种形态互斥，同一时刻不会两个投递者。
             NudgePush.shared.plan(anchor: anchor,
                                   target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
@@ -763,18 +773,19 @@ final class WatchEngine: ObservableObject {
         //
         // 只在**服务器这条路不通**时才本地弹。服务器活着时它每 tick 会推一条，
         // 扩展在投递那一刻现查步数、写真实数字；这边再弹就是同一条响两次。
-        // 4.34：再加一道「链上已经排着就不补」。
-        // 服务器现在整条关掉了（本地是唯一投递者），serverOK 恒为 false；
-        // 只按 serverOK 判断的话，App 每次醒在网格点附近都会 fireNow 一条，
-        // 40 秒后链上那条又响 —— 就是双响。链非空就说明这次催命已经有人负责了。
+        //
+        // 2026-12-10：以前这里还有一道「链上已经排着就不补」，因为那时本地链
+        // 和推送是**同时**在跑的，只能靠 chainCount 互相让位。现在两种形态互斥
+        // （见 reconcile：服务器在只留看门狗，不在才排满），chainCount 的语义变了，
+        // 那道判断会把「服务器死了、看门狗已经过去」时的兜底一并挡掉 —— 于是删掉。
+        // 正文用 liveProgress：这一刻的步数是现读的真数，不是排程快照。
         if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK,
            NotificationPlanner.shared.chainCount == 0 {
             NotificationPlanner.shared.fireNow(
-                body: NudgeText.reminder(
+                body: NudgeText.liveProgress(
                     targetSteps: cfg.targetSteps,
                     steps: steps,
-                    sittingMinutes: Int(now.timeIntervalSince(anchor) / 60),
-                    tickMinutes: cfg.tickMinutes
+                    sittingMinutes: Int(now.timeIntervalSince(anchor) / 60)
                 ),
                 now: now
             )
@@ -1006,19 +1017,42 @@ final class WatchEngine: ObservableObject {
             }
         }
 
-        // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
-        let chainFires = fires.map { $0.addingTimeInterval(Self.chainGrace) }
-
-        // 本地链永远是「唯一投递者」，不管服务器活没活着都排满。
-        // 服务器推送不再自己弹出来，它只负责在扩展里把真实步数写回这条链
-        // —— 这样既不会双响，也不会在服务器静默时彻底没声。
-        let localFires = Self.remoteNudgeOnly ? [] : chainFires
+        // ---- 两种形态，互斥 ----
+        //
+        // 2026-12-10 重定：**推送活着时，本地一条精确链都不排**，只留一条
+        // 「看门狗」排在 now + watchdogGap。推送不在（POST 不通，或 3 个 tick
+        // 没收到过任何推送），立刻排满 62 条兜底。
+        //
+        // 为什么这次不是再调窗口：4.31 的做法是两条并行，靠扩展收到推送时按
+        // 时间窗口撤同刻槽位。实测撤不掉 —— 槽位下标会漂、逾期会被丢、25 秒
+        // 最小间隔会把 fireAt 压缩，实际排进去的时刻早就不在 anchor+i*tick+grace
+        // 的网格上，窗口永远算不中。于是同一时刻两个人一起投，用户每条提醒看两份。
+        // 那条路的天花板就在这儿，修窗口只能减少而不能消除。
+        //
+        // 互斥之后：
+        //   · 推送在   → 扩展在投递那一刻现查 CMPedometer 写真实步数（这是"准"的来源），
+        //                本地看门狗每秒 tick 往后滚，轮不到它响；推送一旦断档
+        //                watchdogGap 就自己顶上一条，不会全静默。
+        //   · 推送不在 → 本地排满，正文是排程快照（会在 next tick 重写）。
+        // 任何一刻系统里只有一个可能响的投递者。
+        let pushAlive = !Self.remoteNudgeOnly && NudgePush.shared.pushAlive(maxAge: watchdogGap)
+        let localFires: [Date]
+        if pushAlive {
+            localFires = [now.addingTimeInterval(Self.watchdogGap)]
+        } else {
+            // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
+            localFires = Self.remoteNudgeOnly ? [] : fires.map { $0.addingTimeInterval(Self.chainGrace) }
+        }
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
         let changed = NotificationPlanner.shared.replaceChain(localFires, now: now) { fire in
-            // 4.34：服务器整条通道已停用，本地就是唯一投递者。
-            // 以前这里有个 `if serverHealthy { 全部写死文案 }` 分支 —— 现在删掉，
+            // 看门狗那条：正文只能写永远成立的话 —— 它可能几分钟后才响，
+            // 那时数字早就变了，而它身边没有扩展来改写。
+            if pushAlive {
+                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
+                                             tickMinutes: cfg.tickMinutes)
+            }
             // 近处的槽位一律带真实步数（App 每分钟 tick 会重写），
             // 只有远处（liveTextWindow 之外）才退化成不带数字的定稿文案。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
@@ -1037,9 +1071,16 @@ final class WatchEngine: ObservableObject {
         pendingNotifications = NotificationPlanner.shared.chainCount
         // 只在链真的变了才写审计。以前每 30 秒 tick 都写一行，日志里全是
         // "排60条"，把"链什么时候变空"这种真信息淹掉了。
+        // 形态切换（看门狗 ↔ 排满）必须留痕：这是判断"为什么这次双响/为什么哑了"
+        // 唯一的一手证据。
         if changed {
-            AnchorStore.shared.noteChain(
-                "排\(fires.count)条 \(fmt(fires[0]))→\(fmt(fires[fires.count - 1]))")
+            if pushAlive {
+                AnchorStore.shared.noteChain(
+                    "推送在 → 本地只留看门狗 \(fmt(localFires[0]))")
+            } else {
+                AnchorStore.shared.noteChain(
+                    "推送不在(\(NudgePush.shared.serverOK ? "没收到推送" : "POST 不通")) → 本地排满 \(fires.count)条 \(fmt(fires[0]))→\(fmt(fires[fires.count - 1]))")
+            }
         }
     }
 

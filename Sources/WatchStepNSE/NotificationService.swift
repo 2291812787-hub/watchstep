@@ -33,6 +33,16 @@ final class NotificationService: UNNotificationServiceExtension {
         static let anchorKey = "ws.nse.anchor"
         static var anchor: Date? { defaults.object(forKey: anchorKey) as? Date }
         static func setAnchor(_ d: Date) { defaults.set(d, forKey: anchorKey) }
+
+        /// 「真收到推送」的时刻。主 App 用这个键判断推送这条路是不是真的在投
+        /// （见 NudgePush.pushAlive）。每次投递都写 —— 这是唯一的 liveness 证据：
+        /// POST 成功只说明我们发得出去，说明不了服务器真在推、APNs 真送到了。
+        static let pushKey = "ws.lastPushAt"
+        static func notePush(_ d: Date) {
+            defaults.set(d, forKey: pushKey)
+            // 顺手把「服务器是不是在投」的判断拉快一步：主 App 醒来时若发现
+            // 已经很久没收到推送，会自己改排兜底链。
+        }
     }
 
     override func didReceive(_ request: UNNotificationRequest,
@@ -47,6 +57,11 @@ final class NotificationService: UNNotificationServiceExtension {
 
         let content = request.content.mutableCopy() as? UNMutableNotificationContent
         self.bestAttempt = content
+
+        // 0) 先记一笔「推送到货了」。这是唯一能证明推送这条路真的在用的证据：
+        //    POST 成功只说明 App 发得出去，说明不了服务器真在推、APNs 真送到了。
+        //    主 App 靠它决定「只留看门狗」还是「排满 62 条兜底」。
+        Local.notePush(Date())
 
         // 1) 先撤本地那条：它排在网格点之后 grace 秒，我们有整整 grace 秒可以撤
         let gate = DispatchGroup()
@@ -118,29 +133,45 @@ final class NotificationService: UNNotificationServiceExtension {
 
     // MARK: - 撤掉同一刻的本地预排链
 
+    /// 撤掉本地链里**这一轮剩下的所有槽位**（不只是同刻那一条）。
+    ///
     /// 窗口 `[now - 20, now + grace + 20]`：
     /// 本地那条排在网格点 + grace，所以它落在窗口上界内；
     /// 下界留 20 秒容忍推送本身的网络抖动（推送到得比网格点晚一点）。
+    ///
+    /// 2026-12-10：窗口本来是 `[now-20, now+grace+20]`，只覆盖「本次这一条」。
+    /// 只要推送晚到一会儿、或者 fireAt 因为 25 秒最小间隔被压缩过，窗口就算不中，
+    /// 本地那条 40 秒后自己弹 → 用户每条提醒看到两份。
+    /// 现在扩到「从现在起一整个 tick 长度」：推送到了，这一轮后面所有本地槽位
+    /// 都退出，交给推送 —— 推送那边扩展会现查真实步数，本来就是更准的那条。
+    /// 订阅者还在：主 App 每轮 tick 排链时若发现推送在，本来就只留看门狗，
+    /// 所以这里撤掉的多余槽位不会造成「哑掉」。
     private static func dropLocalChain(around now: Date, grace: Double,
                                       completion: @escaping () -> Void) {
         let center = UNUserNotificationCenter.current()
         center.getPendingNotificationRequests { requests in
             let lower = now.addingTimeInterval(-20)
-            let upper = now.addingTimeInterval(grace + 20)
+            // 上界 = grace（本地那条的推迟） + 一个 tick 的长度 + 20 秒抖动。
+            // tick 从 payload 里拿不到长度，用 5 分钟保守取值 —— 它只影响
+            // 「多撤几条」，撤多了也只是把这一轮让给推送，不会造成静默：
+            // 下一轮推送照常来，而且 App 一醒就会重排。
+            let upper = now.addingTimeInterval(grace + 20 + 300)
 
             var doomed: [String] = []
+            var watchdog = 0
             for r in requests where r.identifier.hasPrefix("ws.nudge.c") {
                 guard let fireAt = r.nextFireDate else { continue }
                 if fireAt >= lower && fireAt <= upper {
                     doomed.append(r.identifier)
+                    if fireAt.timeIntervalSince(now) > grace + 30 { watchdog += 1 }
                 }
             }
 
             guard !doomed.isEmpty else { completion(); return }
             center.removePendingNotificationRequests(withIdentifiers: doomed)
 
-            // 诊断：撤了几条，用来判断窗口有没有真的命中
-            Self.ping("NSE_DROP", extra: ["n": doomed.count, "grace": Int(grace)])
+            // 诊断：撤了几条、其中几条是远处的（看门狗）—— 判断窗口有没有真的命中
+            Self.ping("NSE_DROP", extra: ["n": doomed.count, "far": watchdog, "grace": Int(grace)])
             completion()
         }
     }
