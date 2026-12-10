@@ -24,6 +24,32 @@ final class StepReader {
     /// 通知不准的根不在步数本身，在通知正文是预排冻结的（见 NotificationPlanner）。
     var isAvailable: Bool { CMPedometer.isStepCountingAvailable() }
 
+    /// watchOS 上 CMPedometer 与 CMMotionActivityManager 共用「运动与健身」授权。
+    ///
+    /// 这是 2026-12-10 定位到的根：工程从来没调过 requestAuthorization，
+    /// 于是 queryPedometerData 恒定报 CMError 105（未授权）、步数恒为 0；
+    /// 而界面读的是 HealthKit —— 那是另一套权限，所以界面有真实步数、通知却是 0/150。
+    func requestAuthorization(completion: (() -> Void)? = nil) {
+        guard CMMotionActivityManager.isActivityAvailable() else {
+            completion?()
+            return
+        }
+        CMMotionActivityManager.requestAuthorization { _, _ in
+            DispatchQueue.main.async { completion?() }
+        }
+    }
+
+    /// 当前授权状态，只用于诊断上报，不影响取数。
+    var authorizationStatus: String {
+        switch CMMotionActivityManager.authorizationStatus() {
+        case .authorized: return "authorized"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "notDetermined"
+        @unknown default: return "unknown"
+        }
+    }
+
     /// 查 [from, to] 区间的累计步数。completion 一定在主线程回调。
     func steps(from: Date, to: Date, completion: @escaping (Int?) -> Void) {
         guard to > from else {
@@ -48,8 +74,13 @@ final class StepReader {
         }
         lock.unlock()
 
-        pedometer.queryPedometerData(from: from, to: to) { [weak self] data, _ in
+        pedometer.queryPedometerData(from: from, to: to) { [weak self] data, err in
             guard let self = self else { return }
+            // 取数失败一定要留痕：CMError 105 = 运动授权没给，其余码说明别的毛病。
+            // 以前这个 err 被直接丢掉，diag.log 里看不出"通知里为什么是 0"。
+            if let e = err as NSError? {
+                NetLog.rec("步数读取失败 code=\(e.code) \(e.localizedDescription)")
+            }
             let value = data?.numberOfSteps.intValue
             if let value = value {
                 self.lock.lock()

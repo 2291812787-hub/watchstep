@@ -157,6 +157,14 @@ final class WatchEngine: ObservableObject {
         // 只是退回定时器轮询（那就还是会有几分钟的滞后）。
         HealthSteps.shared.requestAuthorization()
         HealthSteps.shared.startObserver()
+        // 运动与健身：上传和通知扩展读的都是 CMPedometer，
+        // 那是独立于 HealthKit 的另一套授权。之前一次都没申请过，
+        // 所以界面有步数、上报和通知里永远是 0。
+        StepReader.shared.requestAuthorization { [weak self] in
+            let s = StepReader.shared.authorizationStatus
+            NetLog.mark("Motion 授权=\(s)")
+            if s == "authorized" { self?.tick(force: true) }
+        }
         SleepSync.refresh { [weak self] m in
             guard let self, let m else { return }
             DispatchQueue.main.async { self.sleepMinutes = m }
