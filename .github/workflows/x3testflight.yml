@@ -1,0 +1,126 @@
+name: x3testflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number"
+        required: true
+        default: "2"
+      upload:
+        description: "Upload to TestFlight (false = sign only)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: x3testflight
+  cancel-in-progress: false
+
+jobs:
+  tf:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        working-directory: x3watch
+        run: |
+          set -e
+          xcodegen generate
+          ls
+
+      - name: 导入签名证书
+        env:
+          CERT_P12_B64: ${{ secrets.CERT_P12_B64 }}
+          CERT_P12_PASSWORD: ${{ secrets.CERT_P12_PASSWORD }}
+        run: |
+          set -e
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          security create-keychain -p actions "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p actions "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          echo "$CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$CERT_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$KC"
+          security find-identity -v -p codesigning "$KC"
+          security default-keychain -s "$KC"
+
+      - name: 安装描述文件
+        env:
+          PROFILES_TARBALL_B64: ${{ secrets.X3_PROFILES_TARBALL_B64 }}
+        run: |
+          set -e
+          echo "$PROFILES_TARBALL_B64" | base64 --decode > "$RUNNER_TEMP/x3profiles.tgz"
+          mkdir -p "$RUNNER_TEMP/profiles"
+          tar xzf "$RUNNER_TEMP/x3profiles.tgz" -C "$RUNNER_TEMP/profiles"
+          DEST="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$DEST"
+          cp "$RUNNER_TEMP/profiles"/*.mobileprovision "$DEST"/
+          ls -1 "$DEST"
+
+      - name: 归档（带签名）
+        working-directory: x3watch
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project X3Watch.xcodeproj \
+            -scheme X3Watch \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -archivePath /tmp/X3Watch.xcarchive \
+            -jobs 2 \
+            -allowProvisioningUpdates NO \
+            SWIFT_COMPILATION_MODE=incremental \
+            SWIFT_OPTIMIZATION_LEVEL="-Onone" \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            CURRENT_PROJECT_VERSION="${{ inputs.build }}" \
+            2>&1 | tail -60
+
+      - name: 导出 App Store IPA
+        run: |
+          set -e
+          mkdir -p /tmp/Payload
+          cp -R /tmp/X3Watch.xcarchive/Products/Applications/X3Watch.app /tmp/Payload/
+          echo "=== 校验每层签名 ==="
+          for b in /tmp/Payload/X3Watch.app \
+                   /tmp/Payload/X3Watch.app/Watch/X3WatchApp.app \
+                   /tmp/Payload/X3Watch.app/Watch/X3WatchApp.app/PlugIns/X3Widget.appex; do
+            if [ -d "$b" ]; then
+              codesign -dv --verbose=2 "$b" 2>&1 | grep -E "Identifier|Authority|TeamIdentifier" | head -4
+            else
+              echo "MISSING: $b"
+            fi
+          done
+          cd /tmp && zip -qry X3Watch-tf.ipa Payload
+          ls -l /tmp/X3Watch-tf.ipa
+
+      - name: 上传到 TestFlight
+        if: ${{ inputs.upload }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -e
+          set -o pipefail
+          mkdir -p "$HOME/.private_keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/.private_keys/AuthKey_$ASC_KEY_ID.p8"
+          xcrun altool --upload-app \
+            -f /tmp/X3Watch-tf.ipa \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID" \
+            --verbose 2>&1 | tail -40
+
+      - name: 存档 IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x3-tf-ipa
+          path: /tmp/X3Watch-tf.ipa
+          if-no-files-found: ignore
