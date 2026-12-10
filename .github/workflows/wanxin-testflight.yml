@@ -93,6 +93,7 @@ jobs:
             --identity "Apple Distribution: congcong huang (M9J47QVZX7)" \
             --container-id top.webchangming.opiconnect \
             --build "${{ inputs.build }}" \
+            --version "1.2" \
             --map "top.webchangming.opiconnect=Wanxin_AS_app" \
             --map "top.webchangming.opiconnect.watchkitapp=Wanxin_AS_watchkitapp" \
             --map "top.webchangming.opiconnect.watchkitapp.widgets=Wanxin_AS_watchkitapp-widgets" \
