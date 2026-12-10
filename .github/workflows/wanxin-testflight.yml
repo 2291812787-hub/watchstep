@@ -89,6 +89,12 @@ jobs:
           APP="${{ steps.loc.outputs.app }}"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
+          # altool 对含空格的 bundle 名会报 259（file couldn't be opened），
+          # 把内嵌 watch app 目录名里的空格去掉再打包
+          cd Payload/OpiConnect.app/Watch
+          for d in *.app; do case "$d" in *" "*) mv "$d" "$(echo "$d" | tr ' ' '_')";; esac; done
+          ls -l
+          cd ../../..
           zip -qry -X wanxin-icon.ipa Payload
           ls -la wanxin-icon.ipa
           echo "bytes=$(stat -f%z wanxin-icon.ipa)"
