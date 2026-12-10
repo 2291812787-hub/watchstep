@@ -1029,30 +1029,33 @@ final class WatchEngine: ObservableObject {
         // 的网格上，窗口永远算不中。于是同一时刻两个人一起投，用户每条提醒看两份。
         // 那条路的天花板就在这儿，修窗口只能减少而不能消除。
         //
-        // 互斥之后：
-        //   · 推送在   → 扩展在投递那一刻现查 CMPedometer 写真实步数（这是"准"的来源），
-        //                本地看门狗每秒 tick 往后滚，轮不到它响；推送一旦断档
-        //                watchdogGap 就自己顶上一条，不会全静默。
-        //   · 推送不在 → 本地排满，正文是排程快照（会在 next tick 重写）。
-        // 任何一刻系统里只有一个可能响的投递者。
+        // 互斥之后 —— 2026-12-10 晚按用户定案改：
+        //
+        //   启动靠手表，**每条提醒只有服务器在投**，结束靠手表。
+        //
+        // 本地零排程时不存在第二条时间轴，所以「一条发了、隔一分钟又来一条」
+        // 从机制上消失，不需要靠 grace / 窗口 / 超时去凑。
+        //
+        // ⚠️ 但 4.28 试过零排程，结果到点了都不响。那次的教训不是「零排程错了」，
+        // 是「零排程 + 服务器没送到 = 没有任何东西在投递」。所以这里必须有一个
+        // **确定的**判据：`NudgePush.pushAlive` 只看「最近真收到过推送」（扩展每次
+        // 投递写 ws.lastPushAt）。**绝不**在「从没收到过」时按活着处理 ——
+        // 那等于又一次把命交给单点。
+        //
+        //   · 真收到过推送（12 分钟内） → 本地一条都不排。
+        //   · 否则（POST 不通 / 一直没收到回执） → 本地排满 62 条兜底。
         let pushAlive = !Self.remoteNudgeOnly && NudgePush.shared.pushAlive(maxAge: Self.watchdogGap)
         let localFires: [Date]
         if pushAlive {
-            localFires = [now.addingTimeInterval(Self.watchdogGap)]
+            localFires = []                       // 零排程：服务器是唯一投递者
         } else {
-            // 本地链整体往后推 chainGrace 秒 —— 它是备胎，永远比服务器推送晚一步。
+            // 本地链整体往后推 chainGrace 秒 —— 只在没有推送时才存在，不构成第二条时间轴。
             localFires = Self.remoteNudgeOnly ? [] : fires.map { $0.addingTimeInterval(Self.chainGrace) }
         }
 
         // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
         // 排程可能提前好几分钟，用 now 算会少报。
         let changed = NotificationPlanner.shared.replaceChain(localFires, now: now) { fire in
-            // 看门狗那条：正文只能写永远成立的话 —— 它可能几分钟后才响，
-            // 那时数字早就变了，而它身边没有扩展来改写。
-            if pushAlive {
-                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
-                                             tickMinutes: cfg.tickMinutes)
-            }
             // 近处的槽位一律带真实步数（App 每分钟 tick 会重写），
             // 只有远处（liveTextWindow 之外）才退化成不带数字的定稿文案。
             if fire.timeIntervalSince(now) > Self.liveTextWindow {
@@ -1069,17 +1072,16 @@ final class WatchEngine: ObservableObject {
         }
 
         pendingNotifications = NotificationPlanner.shared.chainCount
-        // 只在链真的变了才写审计。以前每 30 秒 tick 都写一行，日志里全是
-        // "排60条"，把"链什么时候变空"这种真信息淹掉了。
-        // 形态切换（看门狗 ↔ 排满）必须留痕：这是判断"为什么这次双响/为什么哑了"
-        // 唯一的一手证据。
+        // 只在链真的变了才写审计。形态切换（零排程 ↔ 排满）必须留痕：
+        // 这是判断"为什么这次双响/为什么哑了"唯一的一手证据。
         if changed {
             if pushAlive {
-                AnchorStore.shared.noteChain(
-                    "推送在 → 本地只留看门狗 \(fmt(localFires[0]))")
+                AnchorStore.shared.noteChain("推送在 → 本地零排程（服务器唯一投递）")
+                NetLog.rec("MODE=server (零本地排程)")
             } else {
                 AnchorStore.shared.noteChain(
-                    "推送不在(\(NudgePush.shared.serverOK ? "没收到推送" : "POST 不通")) → 本地排满 \(fires.count)条 \(fmt(fires[0]))→\(fmt(fires[fires.count - 1]))")
+                    "推送不在(\(NudgePush.shared.serverOK ? "没收到过推送回执" : "POST 不通")) → 本地排满 \(fires.count)条 \(fmt(fires[0]))→\(fmt(fires[fires.count - 1]))")
+                NetLog.rec("MODE=local (兜底 \(fires.count) 条)")
             }
         }
     }

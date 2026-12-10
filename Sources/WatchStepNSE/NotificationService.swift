@@ -90,9 +90,21 @@ final class NotificationService: UNNotificationServiceExtension {
         let window = TimeInterval(windowMin * 60)
         let from = max(anchor, now.addingTimeInterval(-window))
 
-        pedometer.queryPedometerData(from: from, to: now) { data, _ in
+        pedometer.queryPedometerData(from: from, to: now) { data, err in
             let steps = data?.numberOfSteps.intValue ?? 0
             let remaining = max(0, target - steps)
+            // 埋点：这一步是「扩展到底有没有被叫起来、能不能读到步数」的唯一证据。
+            // 2026-12-10 之前扩展只报 NSE_DROP / NSE_RESTART，而且 /diag 没有 GET，
+            // 所以「为什么还双响」「为什么 4.28 哑了」永远查不到。
+            // err.code 105 = 运动授权没给（步数恒 0 的根）。
+            Self.ping("NSE_FIRED", extra: [
+                "steps": steps,
+                "target": target,
+                "remain": remaining,
+                "anchorAge": Int(now.timeIntervalSince(anchor)),
+                "err": (err as NSError?)?.code ?? 0,
+            ])
+
             // payload 里设备 token 的键叫 dev（服务端 makePayload 就是这么写的）。
             // 以前这里取 info["token"] —— 永远是 nil，于是 guard 直接返回，
             // restart 一次都没发出去过。这是死循环的另一半原因。
