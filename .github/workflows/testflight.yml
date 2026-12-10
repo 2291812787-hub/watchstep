@@ -58,8 +58,7 @@ jobs:
       - name: Generate signed project
         run: |
           set -e
-          python3 tools/tf_signing.py "${{ inputs.build }}" project.yml
-          xcodegen generate --spec project-tf.yml
+          xcodegen generate
           grep -c "PROVISIONING_PROFILE_SPECIFIER" WatchStep.xcodeproj/project.pbxproj || true
 
       - name: Archive
