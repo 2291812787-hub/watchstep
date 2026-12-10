@@ -10,7 +10,7 @@ on:
       method:
         description: 'export method'
         required: false
-        default: 'app-store-connect'
+        default: 'app-store'
 
 jobs:
   testflight:
@@ -76,8 +76,11 @@ jobs:
           set -e
           /usr/bin/python3 - "$RUNNER_TEMP/ExportOptions.plist" "${{ inputs.method }}" <<'PY'
           import plistlib, sys
+          method = sys.argv[2]
+          if method == "app-store-connect":
+              method = "app-store"
           opts = {
-              "method": sys.argv[2],
+              "method": method,
               "teamID": "M9J47QVZX7",
               "signingStyle": "manual",
               "signingCertificate": "Apple Distribution",
