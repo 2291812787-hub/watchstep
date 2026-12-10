@@ -34,8 +34,13 @@ final class StepReader {
             completion?()
             return
         }
-        CMMotionActivityManager.requestAuthorization { _, _ in
-            DispatchQueue.main.async { completion?() }
+        // CoreMotion 没有 requestAuthorization：授权是在第一次真正查询数据时
+        // 由系统弹窗询问的。所以这里发起一次短的 activity 查询把权限问出来
+        // （起始时间必须是过去；查询本身的结果丢掉不要）。
+        let end = Date()
+        let start = end.addingTimeInterval(-60)
+        CMMotionActivityManager().queryActivityStarting(from: start, to: end, to: .main) { _, _ in
+            completion?()
         }
     }
 
