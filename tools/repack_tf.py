@@ -39,16 +39,18 @@ def read_profile(path):
 
 
 def find_bundles(root):
+    """Every .app/.appex under Payload, nested ones included.
+
+    2026-12-10: the original version pruned .app/.appex from `dirs`, so the walk
+    never entered the container app and the nested watch app / widget / NSE were
+    never signed -> "not signed using an Apple submission certificate".
+    """
     found = []
     for base, dirs, _files in os.walk(root):
-        keep = []
         for d in dirs:
             full = os.path.join(base, d)
             if d.endswith(".app") or d.endswith(".appex"):
                 found.append(full)
-            else:
-                keep.append(d)
-        dirs[:] = keep
     return found
 
 

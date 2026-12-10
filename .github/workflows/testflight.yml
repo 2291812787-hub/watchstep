@@ -97,8 +97,12 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
           set -e
+          set -o pipefail
           mkdir -p "$HOME/.private_keys"
           printf '%s\n' "$ASC_KEY_P8" > "$HOME/.private_keys/AuthKey_$ASC_KEY_ID.p8"
+          # pipefail is required: with a bare `| tail -40` the altool failure
+          # (e.g. "not signed using an Apple submission certificate") exited 0
+          # and the whole workflow reported success on 2026-12-10 11:20.
           xcrun altool --upload-app \
             -f "$RUNNER_TEMP/WatchStep-tf.ipa" \
             -t ios \
