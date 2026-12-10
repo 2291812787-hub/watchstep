@@ -3,129 +3,123 @@ name: wanxin-testflight
 on:
   workflow_dispatch:
     inputs:
-      upload:
-        description: "true=上传 TestFlight, false=只出包"
-        required: false
-        default: "true"
       build:
-        description: "build 号（留空用工程默认）"
-        required: false
-        default: ""
+        description: "Build number"
+        required: true
+        default: "2"
+      upload:
+        description: "Upload to TestFlight (false = sign only)"
+        type: boolean
+        default: true
 
-permissions:
-  contents: write
+concurrency:
+  group: wanxin-testflight
+  cancel-in-progress: false
 
 jobs:
-  tf:
-    runs-on: macos-latest
+  testflight:
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Toolchain
+      - name: Show toolchain
         run: xcodebuild -version
 
-      - name: Archive unsigned iOS shell (embeds watch app)
+      - name: Build unsigned archive (watch app inside iOS shell)
         run: |
           set -o pipefail
           cd wanxin
-          # 用 archive 而不是 build：archive 会按每个 target 自己的 SDKROOT 构建，
-          # watch 扩展才会用 watchOS SDK。build + -destination 会把它们全压成 iOS。
           xcodebuild -project OpiConnect.xcodeproj -scheme OpiConnect \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath ../out/OpiConnect.xcarchive \
             -derivedDataPath ../out/dd \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" archive 2>&1 | tail -40
+            DEVELOPMENT_TEAM="" archive 2>&1 | tail -20
 
-      - name: Locate app bundle
-        id: loc
+      - name: Package unsigned ipa
+        id: pkg
         run: |
           set -e
-          APP=$(find out/OpiConnect.xcarchive/Products/Applications -maxdepth 1 -name 'OpiConnect.app' -type d | head -1)
-          [ -n "$APP" ] || { echo "::error::watch app not found"; find out/dd/Build/Products -maxdepth 3 -name '*.app'; exit 1; }
-          echo "found: $APP"
+          APP="out/OpiConnect.xcarchive/Products/Applications/OpiConnect.app"
+          ls -d "$APP"
           find "$APP" -maxdepth 3 \( -name '*.app' -o -name '*.appex' \) | sort
-          echo "app=$APP" >> $GITHUB_OUTPUT
-
-      - name: Prepare signing material
-        env:
-          PROFILES_B64: ${{ secrets.WANXIN_PROFILES_B64 }}
-          P12_B64: ${{ secrets.CERT_P12_B64 }}
-        run: |
-          set -e
-          mkdir -p /tmp/prof
-          echo "$PROFILES_B64" | base64 -d | tar xz -C /tmp/prof
-          ls -la /tmp/prof
-          echo "$P12_B64" | base64 -d > /tmp/dist.p12
-          echo "p12 bytes: $(stat -f%z /tmp/dist.p12)"
-
-      - name: Patch build number
-        if: ${{ inputs.build != '' }}
-        run: |
-          set -e
-          APP="${{ steps.loc.outputs.app }}"
-          find "$APP" -name Info.plist -maxdepth 4 | while read -r p; do
-            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ inputs.build }}" "$p" 2>/dev/null || true
-          done
-          find "$APP" -name Info.plist -maxdepth 4 -exec /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' {} \;
-
-      - name: Sign bundles
-        env:
-          P12_PASS: ${{ secrets.CERT_P12_PASSWORD }}
-        run: |
-          set -e
-          bash tools/sign_wanxin.sh "${{ steps.loc.outputs.app }}" /tmp/prof /tmp/dist.p12 "$P12_PASS"
-
-      - name: Export compliance
-        run: |
-          set -e
-          APP="${{ steps.loc.outputs.app }}"
-          /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" "$APP/Info.plist" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$APP/Info.plist"
-
-      - name: Package ipa
-        run: |
-          set -e
-          APP="${{ steps.loc.outputs.app }}"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
-          # altool 对含空格的 bundle 名会报 259（file couldn't be opened），
-          # 把内嵌 watch app 目录名里的空格去掉再打包
-          cd Payload/OpiConnect.app/Watch
-          for d in *.app; do case "$d" in *" "*) mv "$d" "$(echo "$d" | tr ' ' '_')";; esac; done
-          ls -l
-          cd ../../..
-          zip -qry -X wanxin-icon.ipa Payload
-          ls -la wanxin-icon.ipa
-          echo "bytes=$(stat -f%z wanxin-icon.ipa)"
+          zip -qry -X unsigned.ipa Payload
+          ls -l unsigned.ipa
+          echo "ipa=$PWD/unsigned.ipa" >> $GITHUB_OUTPUT
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wanxin-ipa
-          path: wanxin-icon.ipa
-          retention-days: 14
+      - name: Import signing certificate
+        env:
+          CERT_P12_B64: ${{ secrets.CERT_P12_B64 }}
+          CERT_P12_PASSWORD: ${{ secrets.CERT_P12_PASSWORD }}
+        run: |
+          set -e
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          security create-keychain -p actions "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p actions "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          echo "$CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$CERT_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$KC"
+          security find-identity -v -p codesigning "$KC"
+          security default-keychain -s "$KC"
+
+      - name: Unpack Wanxin profiles
+        env:
+          WANXIN_PROFILES_B64: ${{ secrets.WANXIN_PROFILES_B64 }}
+        run: |
+          set -e
+          echo "$WANXIN_PROFILES_B64" | base64 --decode > "$RUNNER_TEMP/wxprof.tgz"
+          mkdir -p "$RUNNER_TEMP/wxprof"
+          tar xzf "$RUNNER_TEMP/wxprof.tgz" -C "$RUNNER_TEMP/wxprof"
+          ls -l "$RUNNER_TEMP/wxprof"
+
+      - name: Repack and sign for distribution
+        env:
+          WANXIN_PROFILES_B64: ${{ secrets.WANXIN_PROFILES_B64 }}
+        run: |
+          set -e
+          # 用催步那套已经验证过的 repack_tf.py，不自己造签名轮子
+          python3 tools/repack_tf.py \
+            --ipa "${{ steps.pkg.outputs.ipa }}" \
+            --out "$RUNNER_TEMP/Wanxin-tf.ipa" \
+            --profiles "$RUNNER_TEMP/wxprof" \
+            --identity "Apple Distribution: congcong huang (M9J47QVZX7)" \
+            --container-id top.webchangming.opiconnect \
+            --build "${{ inputs.build }}" \
+            --map "top.webchangming.opiconnect=Wanxin_AS_app" \
+            --map "top.webchangming.opiconnect.watchkitapp=Wanxin_AS_watchkitapp" \
+            --map "top.webchangming.opiconnect.watchkitapp.widgets=Wanxin_AS_watchkitapp-widgets" \
+            --map "top.webchangming.opiconnect.watchkitapp.NotificationService=Wanxin_AS_watchkitapp-NotificationService" \
+            --watch-only
+          ls -l "$RUNNER_TEMP/Wanxin-tf.ipa"
 
       - name: Upload to TestFlight
-        if: ${{ inputs.upload == 'true' }}
+        if: ${{ inputs.upload }}
         env:
-          ASC_KEY_B64: ${{ secrets.ASC_KEY_P8 }}
-          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
+          set -e
           set -o pipefail
-          # altool 找 key 的路径是 ~/.private_keys（不是 ~/.appstoreconnect/private_keys）
           mkdir -p "$HOME/.private_keys"
-          printf '%s\n' "$ASC_KEY_B64" | base64 -d > "$HOME/.private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          set +e
-          IPA="$PWD/wanxin-icon.ipa"
-          ls -l "$IPA"
-          file "$IPA" || true
-          echo "--- 先做包校验 ---"
-          xcrun altool --validate-app -f "$IPA" -t ios \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" 2>&1 | tail -60
-          echo "validate exit=$?"
-          echo "--- 再上传 ---"
-          xcrun altool --upload-app -f "$IPA" -t ios \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" 2>&1 | tail -60
-          echo "upload exit=$?" 
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/.private_keys/AuthKey_$ASC_KEY_ID.p8"
+          xcrun altool --upload-app \
+            -f "$RUNNER_TEMP/Wanxin-tf.ipa" \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID" \
+            --verbose 2>&1 | tail -40
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wanxin-tf-ipa
+          path: ${{ runner.temp }}/Wanxin-tf.ipa
+          if-no-files-found: ignore
