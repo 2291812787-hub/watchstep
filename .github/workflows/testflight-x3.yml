@@ -1,0 +1,138 @@
+name: x3testflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number"
+        required: true
+        default: "2"
+      upload:
+        description: "Upload to TestFlight (false = sign only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: x3testflight
+  cancel-in-progress: false
+
+jobs:
+  tf:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      # x3tf 分支上没有 build.yml，所以这里自己取未签名 ipa（和 WatchStep 的做法一致）
+      - name: 取未签名 IPA
+        run: |
+          set -e
+          git clone --depth 1 -b x3watch-build \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/cib
+          ls -l /tmp/cib/X3Watch.ipa
+
+      - name: 导入签名证书
+        env:
+          CERT_P12_B64: ${{ secrets.CERT_P12_B64 }}
+          CERT_P12_PASSWORD: ${{ secrets.CERT_P12_PASSWORD }}
+        run: |
+          set -e
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          security create-keychain -p actions "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p actions "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          echo "$CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$CERT_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$KC"
+          security find-identity -v -p codesigning "$KC"
+          security default-keychain -s "$KC"
+
+      - name: 安装描述文件
+        env:
+          PROFILES_TARBALL_B64: ${{ secrets.X3_PROFILES_TARBALL_B64 }}
+        run: |
+          set -e
+          echo "$PROFILES_TARBALL_B64" | base64 --decode > "$RUNNER_TEMP/x3profiles.tgz"
+          mkdir -p "$RUNNER_TEMP/profiles"
+          tar xzf "$RUNNER_TEMP/x3profiles.tgz" -C "$RUNNER_TEMP/profiles"
+          DEST="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$DEST"
+          cp "$RUNNER_TEMP/profiles"/*.mobileprovision "$DEST"/
+          ls -1 "$DEST"
+
+      - name: 解包未签名 ipa
+        run: |
+          set -e
+          rm -rf /tmp/unsigned && mkdir -p /tmp/unsigned
+          cd /tmp/unsigned && unzip -q /tmp/cib/X3Watch.ipa
+          find Payload -maxdepth 3 -name "*.app" -o -maxdepth 3 -name "*.appex" | sort
+
+      - name: 改版本号
+        run: |
+          set -e
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ inputs.build }}" \
+            "/tmp/unsigned/Payload/X3Watch.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ inputs.build }}" \
+            "/tmp/unsigned/Payload/X3Watch.app/Watch/X3WatchApp.app/Info.plist"
+          if /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" \
+            "/tmp/unsigned/Payload/X3Watch.app/Watch/X3WatchApp.app/PlugIns/X3Widget.appex/Info.plist" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ inputs.build }}" \
+              "/tmp/unsigned/Payload/X3Watch.app/Watch/X3WatchApp.app/PlugIns/X3Widget.appex/Info.plist"
+          fi
+
+      - name: 逐层签名（Widget → Watch → 壳）
+        env:
+          PROFILES: ${{ runner.temp }}/profiles
+        run: |
+          set -e
+          W="/tmp/unsigned/Payload/X3Watch.app/Watch/X3WatchApp.app"
+          WIDGET="$W/PlugIns/X3Widget.appex"
+          APP="/tmp/unsigned/Payload/X3Watch.app"
+          IDENTITY="Apple Distribution: congcong huang (M9J47QVZX7)"
+
+          if [ -d "$WIDGET" ]; then
+            bash tools/sign_one.sh "$WIDGET" "$PROFILES/X3Watch_AS_widgets.mobileprovision" "$IDENTITY"
+          fi
+          bash tools/sign_one.sh "$W" "$PROFILES/X3Watch_AS_watchkitapp.mobileprovision" "$IDENTITY"
+          bash tools/sign_one.sh "$APP" "$PROFILES/X3Watch_AS_app.mobileprovision" "$IDENTITY"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: 打 App Store IPA
+        run: |
+          set -e
+          cd /tmp/unsigned
+          # x3tf 分支没有 build.yml 的 iOS_APP_STORE 导出，用 App Store 的分发证书
+          # 直接签（watchOS 目标属于同一 ipa），签名分布证书已验
+          rm -f /tmp/X3Watch-tf.ipa
+          zip -qry /tmp/X3Watch-tf.ipa -x "*.DS_Store"
+          ls -l /tmp/X3Watch-tf.ipa
+
+      - name: 上传到 TestFlight
+        if: ${{ inputs.upload }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -e
+          set -o pipefail
+          mkdir -p "$HOME/.private_keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/.private_keys/AuthKey_$ASC_KEY_ID.p8"
+          xcrun altool --upload-app \
+            -f /tmp/X3Watch-tf.ipa \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID" \
+            --verbose 2>&1 | tail -40
+
+      - name: 存档 IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x3-tf-ipa
+          path: /tmp/X3Watch-tf.ipa
+          if-no-files-found: ignore
