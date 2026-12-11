@@ -81,9 +81,18 @@ final class NotificationService: UNNotificationServiceExtension {
 
         let now = Date()
 
-        // 起算点：payload 的 anchor 与「我自己记下的上一轮结束时刻」取较新的那个
+        // 起算点：**以 payload 为准**，只在 payload 缺失时才用自己记的。
         let payloadAnchor = anchorEpoch > 0 ? Date(timeIntervalSince1970: anchorEpoch) : now
-        let anchor = max(payloadAnchor, Local.anchor ?? .distantPast)
+        //
+        // 2026-12-11 改。原来是 `max(payloadAnchor, Local.anchor)` —— 取较晚的那个，
+        // 于是扩展自己记的那条（它判定走够时写的）会盖过服务器发来的锚点。
+        // 结果就是两条时间轴：主 App 已经开了新一轮（界面「已坐 6 分钟」），
+        // 服务器还在按旧锚点推，而扩展用自己那条算出一个"对但来源不明"的分钟数。
+        // 数字看着对，节奏全错 —— 用户的原话就是「数字是准的，但催得莫名其妙」。
+        //
+        // 现在：服务器发来的 anchor 就是唯一真相（它由主 App 每轮 sync 上报）。
+        // `Local.anchor` 只在 payload 里没有 anchor 时兜底。
+        let anchor = anchorEpoch > 0 ? payloadAnchor : (Local.anchor ?? now)
 
         // 最多只看最近一个 window。anchor 陈旧时这条是安全阀：
         // 否则从几小时前算起的步数永远超过 target，一句话恒定「已走够」。

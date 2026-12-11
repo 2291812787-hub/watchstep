@@ -604,6 +604,19 @@ final class WatchEngine: ObservableObject {
         let decision = RuleEngine.decide(anchor: effAnchor, steps: effSteps, now: now, config: cfg)
         lastDecision = decision
 
+        // **每轮 tick 都同步一次锚点**，放在 switch 之前 —— 这样无论判定结果是什么
+        // （走够、该催、等待中、时段外），服务器都能拿到「现在是哪一轮、几点开始」。
+        //
+        // 2026-12-11：以前只有 `.nudge` 分支会 `plan()`。于是手表走够、主 App 重置
+        // 成新一轮时，服务器**完全不知道**，还按旧锚点推上一轮的时间 ——
+        // 用户看到的就是「主界面已经新一轮（已坐 6 分钟），通知还在催上一轮」。
+        // 「结束靠手表」要成立，手表就必须每轮都说清楚，而不是顺手带一句。
+        NudgePush.shared.sync(anchor: AnchorStore.shared.anchor,
+                              target: cfg.targetSteps,
+                              tickMinutes: cfg.tickMinutes,
+                              windowMinutes: cfg.windowMinutes,
+                              activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+
         switch decision {
         case .satisfied:
             let wasNudging = AnchorStore.shared.isNudging
@@ -628,11 +641,12 @@ final class WatchEngine: ObservableObject {
             // 锚点必须是 `now`（= 判定走够的那一刻，也是 reset 写进 AnchorStore 的值），
             // **不是** `effAnchor`。2026-12-10 之前这里用的是 `now`，但 `reconcile`
             // 那条 `plan` 用的是 `anchor`（判定起点），两个网格差一步就是一次双响。
-            NudgePush.shared.plan(anchor: now, target: cfg.targetSteps,
+            // 走够后的新一轮 **必须立刻告诉服务器**，这是"结束靠手表"能成立的唯一方式。
+            // 用 sync（锚点变了就绕过节流），别再只放一个 force plan 在气门口后面。
+            NudgePush.shared.sync(anchor: now, target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
                                   windowMinutes: cfg.windowMinutes,
-                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute,
-                                  force: true)
+                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
             if wasNudging || delivered != nil || cfg.confirmHapticOnReset {
                 WKInterfaceDevice.current().play(.success)
             }
@@ -744,16 +758,12 @@ final class WatchEngine: ObservableObject {
             nudgesToday = AnchorStore.shared.nudgesToday
             longestIdle = AnchorStore.shared.longestIdle
 
-            // 把这一轮交给服务器：它按 tick 推，通知扩展在弹出那一刻现查步数。
-            // 服务器在，本地链就只留一条看门狗（见 reconcile）；服务器不在，
-            // 本地排满 62 条兜底 —— 两种形态互斥，同一时刻不会两个投递者。
-            NudgePush.shared.plan(anchor: anchor,
-                                  target: cfg.targetSteps,
-                                  tickMinutes: cfg.tickMinutes,
-                                  windowMinutes: cfg.windowMinutes,
-                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+            // 锚点已经在 switch 之前统一 sync 过了，这里不再单独 plan()：
+            // 那会用判定用的 `anchor`（可能比真实锚点早几十秒）盖掉刚同步的值，
+            // 服务器又得重新对齐一次。一处上报，只信一处。
 
         case .waiting, .inactive, .unknown:
+            // 锚点同步已经在 switch 之前统一做过了，这里不用再调。
             break
         }
     }

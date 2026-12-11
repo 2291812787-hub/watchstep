@@ -13,6 +13,8 @@ final class NudgePush {
     private let tokenKey = "ws.apnsToken"
     private var lastPlanAt: Date?
     private var lastCancelAt: Date?
+    /// 上次同步给服务器的锚点。变了就立刻重报，不等节流。
+    private var lastSyncedAnchor: Date?
 
     // MARK: - 服务器是不是还活着
 
@@ -74,6 +76,28 @@ final class NudgePush {
         return Date().timeIntervalSince(last) <= maxAge
     }
 
+    /// 每轮 tick 都调用一次：把**当前锚点**同步给服务器。
+    ///
+    /// 2026-12-11：以前只有 `.nudge` 分支会 `plan()`。用户看到的问题正是：
+    /// 主 App 判定走够、重置成新一轮（界面显示"已坐 6 分钟"），但
+    /// **服务器不知道**，它还在按旧锚点推上一轮的时间。
+    /// 「结束靠手表」要成立，手表就必须**每次把锚点告诉服务器**，
+    /// 而不只是"该催的时候顺手带一句"。
+    ///
+    /// 节流：锚点没变就 3 分钟一次（够用，服务器自己有窗口判断）；
+    /// 锚点变了立刻报，不等节流。
+    func sync(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
+              activeFrom: Int = 480, activeTo: Int = 1440) {
+        // 先补发上次没送到的那条。断网时走够的那次上报就是这样找回来的。
+        flushPending()
+        let changed = lastSyncedAnchor.map { abs($0.timeIntervalSince(anchor)) > 5 } ?? true
+        if !changed, let last = lastPlanAt, Date().timeIntervalSince(last) < 180 { return }
+        lastSyncedAnchor = anchor
+        plan(anchor: anchor, target: target, tickMinutes: tickMinutes,
+             windowMinutes: windowMinutes, activeFrom: activeFrom, activeTo: activeTo,
+             force: changed)
+    }
+
     func token() -> String? {
         UserDefaults.standard.string(forKey: tokenKey)
     }
@@ -119,8 +143,24 @@ final class NudgePush {
         post(["token": t, "cancel": true], tag: "CANCEL")
     }
 
+    /// 上报的「最后一条还没送到」的请求。
+    ///
+    /// 2026-12-11：用户发现手表断网时**根本没有上报通道** —— 走够那一刻的
+    /// `plan` 直接失败，且没有任何补发机制。服务器于是永远拿不到新锚点，
+    /// 会一直按旧锚点推（用户看到的「主界面已经新一轮，通知还在催上一轮」）。
+    ///
+    /// 现在：POST 失败就把它存进 UserDefaults，之后每次 tick 都先尝试补发；
+    /// 成功送到才清除。只存**最新一条**就够了 —— 锚点是覆盖语义，
+    /// 补发一条最新的，等于把中间所有过期的都追平。
+    private static let pendingKey = "ws.pendingPlan"
+
     private func post(_ body: [String: Any], tag: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        send(data, tag: tag, retryPayload: data)
+    }
+
+    /// 发出去；失败就排队等下一次 tick（或本次重试）。
+    private func send(_ data: Data, tag: String, retryPayload: Data?) {
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -128,10 +168,26 @@ final class NudgePush {
         req.httpBody = data
         URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            // 只有真拿到 2xx 才算服务器活着。3xx/4xx/5xx/超时一律当死 ——
-            // 宁可多响一条本地提醒，也不要静默。
-            self?.noteHealth(err == nil && (200...299).contains(code))
+            let ok = err == nil && (200...299).contains(code)
+            // 只有真拿到 2xx 才算服务器活着。
+            self?.noteHealth(ok)
             NetLog.mark("\(tag) \(code)" + (err == nil ? "" : " err"))
+            // 失败就把这条留成待补发（只留最新一条，锚点是覆盖语义）。
+            // CANCEL 不排队：取消是「别推了」，补发一条过期的取消没意义。
+            if !ok, tag == "PLAN", let payload = retryPayload {
+                UserDefaults.standard.set(payload, forKey: Self.pendingKey)
+            } else if ok, tag == "PLAN" {
+                UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+            }
         }.resume()
+    }
+
+    /// 每轮 tick 调一次：把上次没送到的 `plan` 补发掉。
+    /// 网络一恢复、或者手表重新被唤醒，就靠这一下把服务器拉回正轨。
+    func flushPending() {
+        guard let data = UserDefaults.standard.data(forKey: Self.pendingKey) else { return }
+        // 先清掉，避免回调里再次排队造成死循环；失败会在回调里重新写回。
+        UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+        send(data, tag: "PLAN_RETRY", retryPayload: data)
     }
 }
