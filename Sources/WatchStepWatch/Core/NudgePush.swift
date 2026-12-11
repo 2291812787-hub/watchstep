@@ -15,6 +15,8 @@ final class NudgePush {
     private var lastCancelAt: Date?
     /// 上次同步给服务器的锚点。变了就立刻重报，不等节流。
     private var lastSyncedAnchor: Date?
+    /// 上一次真正发出 sync 的时刻。用于同轮去重（日志里出现过一秒内发 3 条 plan）。
+    private var lastSyncSentAt: Date?
     /// 服务器**亲口确认**它会为我这一轮推送的时刻（`plan` 回包 active:true）。
     /// `pushAlive` 只认它 —— 见 pushAlive 的注释，前两次判据都是错的。
     private var serverConfirmedAt: Date?
@@ -115,9 +117,16 @@ final class NudgePush {
     /// 判据永远新鲜，形态就不会抖。锚点变了仍然立刻发。
     func sync(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
               activeFrom: Int = 480, activeTo: Int = 1440) {
+        // 同一轮 tick 里可能被调多次（apply 前后各一次）。1 秒内只发一条 ——
+        // 日志里出现过 16:59:45 一秒内 3 条 plan（nextIn 1/1205/1205），
+        // 服务端要按最后一条重新对齐，等于自己跟自己抢。
+        if let last = lastSyncSentAt, Date().timeIntervalSince(last) < 1, !pausedOnServer {
+            return
+        }
         // 先补发上次没送到的那条。断网时走够的那次上报就是这样找回来的。
         flushPending()
         lastSyncedAnchor = anchor
+        lastSyncSentAt = Date()
         // PAUSE_V1：暂停过之后就显式带 resume，否则服务器会一直保持暂停态。
         // 服务端语义是「暂停期间收到 plan 一律不复活」，恢复必须明确说一句。
         let needResume = pausedOnServer

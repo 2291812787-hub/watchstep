@@ -158,6 +158,83 @@ final class NotificationPlanner {
         return now.timeIntervalSince(last) >= minGap
     }
 
+    /// **唯一**的本地通知 id 清单 —— 只要有一个 id 漏掉，
+    /// 「服务器在时本地必须为零」这条就守不住。
+    static func allLocalIDs() -> [String] {
+        var ids = [baseID, relayID]
+        for i in 0..<maxSlots { ids.append(chainID(i)) }
+        return ids
+    }
+
+    /// 把**所有**本地通知撤干净（待发 + 已投递），并清空内存链。
+    ///
+    /// 2026-12-12：这是「服务器在 → 本地必须为零」这条硬规则的唯一执行点。
+    /// 为什么不再靠扩展撤窗口：`/diag` 里 00:38~00:50 连续 5 条全是
+    /// `NSE_DROP n=2 far=2` —— 扩展每次只撤掉靠近这一时刻的 2 条，远处还挂着
+    /// 2 条，到点就弹。扩展现撤、App 又补，**永远追不上**。现在要么全清、要么全排。
+    private static func purgeAllLocal(center: UNUserNotificationCenter) {
+        let ids = allLocalIDs()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// 对外的清场入口：服务器活着时每轮 tick 都调，无条件。
+    func purgeEverything() {
+        purgeAllLocal(center: center)
+        chain = []
+        chainBodies = []
+        relayArmed = false
+    }
+
+    /// **权威校验**：主动问系统「我方还有几条挂着」，有就撤，并把数报给调用方。
+    ///
+    /// 为什么必须有这一步：`removePendingNotificationRequests` 是**异步**的，
+    /// 而且系统对同一批 id 做删除时会合并请求。光靠"调过 purge 了"不够 ——
+    /// 上一轮的删除可能还没生效，这一轮我们又去判断"要不要排"。
+    /// 只有真正读回来的数才算数。这也是自检页那个「预排 N 条」的数据源：
+    /// 以前那个数来自内存 `chain.count`，**内存和系统不一定是同一回事**。
+    func auditPending(completion: @escaping (Int) -> Void) {
+        center.getPendingNotificationRequests { [weak self] reqs in
+            guard let self else { completion(0); return }
+            let ours = reqs.filter { $0.identifier.hasPrefix(Self.baseID) }
+            guard !ours.isEmpty else { completion(0); return }
+            // 服务器负责投递却还有我方通知挂在系统里 → 一律撤掉。
+            if self.serverOwned {
+                self.center.removePendingNotificationRequests(
+                    withIdentifiers: ours.map { $0.identifier })
+                self.chain = []
+                self.chainBodies = []
+                NetLog.rec("PURGE_AUDIT 撤掉 \(ours.count) 条残留")
+                completion(0)
+                return
+            }
+            completion(ours.count)
+        }
+    }
+
+    /// **前闸门**：服务器活着时，任何"新增本地通知"的调用都必须被挡回。
+    ///
+    /// 只靠事后 purge 不够：扩展现撤 2 条、下一轮 tick 又排回去，
+    /// 中间漏出来的那几条就会响。所以在**写入之前**就拦。
+    /// 由引擎在每轮 tick 开头设置（`setServerOwned`）。
+    private(set) var serverOwned = false
+
+    /// 引擎每轮 tick 开头调用：告诉这里「这一轮谁负责投递」。
+    /// 切到服务器时立刻全清，且这一轮之后所有写入都会被前闸门挡回。
+    @discardableResult
+    func setServerOwned(_ owned: Bool, now: Date = Date()) -> Bool {
+        if owned == serverOwned { return false }
+        serverOwned = owned
+        if owned {
+            purgeAllLocal(center: center)
+            chain = []
+            chainBodies = []
+            relayArmed = false
+        }
+        lastBodyRefreshAt = now
+        return true
+    }
+
     /// 让系统里排着的那条链，正好等于 `fires`（未来时刻，升序）。
     ///
     /// 时刻一致就什么都不做 —— 否则每 30 秒的 tick 都会把整条链删掉重建，
@@ -167,6 +244,14 @@ final class NotificationPlanner {
     /// 用现在的时刻算会少报好几分钟。
     @discardableResult
     func replaceChain(_ fires: [Date], now: Date = Date(), body: (Date) -> String) -> Bool {
+        // 前闸门：服务器负责投递时，本地一条都不许写进来。
+        // 空数组（= 要求清场）例外，那是显式撤。
+        if serverOwned && !fires.isEmpty {
+            purgeAllLocal(center: center)
+            chain = []
+            chainBodies = []
+            return false
+        }
         // 只要还在未来就得排。以前这里是 `> 1`，把「刚过去半秒」的 deadline
         // 一起丢掉 —— 那正是 5 分钟那条从没排进去的原因。
         //
@@ -203,10 +288,7 @@ final class NotificationPlanner {
         // 于是系统里那批挂在 c0..c61 名下的旧通知原样留着，到点照响。
         // 07:xx 的 `NSE_DROP n=2` 就是它还挂着的证据。
         if want.isEmpty {
-            var stale = [Self.baseID, Self.relayID]
-            for i in 0..<Self.maxSlots { stale.append(Self.chainID(i)) }
-            center.removePendingNotificationRequests(withIdentifiers: stale)
-            center.removeDeliveredNotifications(withIdentifiers: stale)
+            Self.purgeAllLocal(center: center)
             chain = []
             chainBodies = []
             lastBodyRefreshAt = now
@@ -314,6 +396,9 @@ final class NotificationPlanner {
     @discardableResult
     func fireNow(body: String, title: String = "起来走走", now: Date = Date(),
                  minGap: TimeInterval = 0) -> Bool {
+        // 前闸门：服务器负责投递时，本地一条都不许弹。
+        // 这是"隔一分钟岔开一条"里本地那一条的来源之一。
+        if serverOwned { return false }
         // minGap 是最后一道物理闸门。以前没有任何闸门：判定逻辑一抖，
         // 这里就再弹一条，用户手腕上几十秒内收到好几条一样的。
         if minGap > 0, !canDeliver(now: now, minGap: minGap) {
@@ -364,6 +449,11 @@ final class NotificationPlanner {
     /// 只在**进入催命期之后**调用。窗口还没到期就挂，会在窗口内提前响。
     func armRelay(interval: TimeInterval, title: String, body: String,
                   completion: @escaping (Bool) -> Void) {
+        // 前闸门：服务器负责投递时不许挂接力（它永不耗尽，挂上就是整夜响）。
+        if serverOwned {
+            completion(false)
+            return
+        }
         // repeats 的 trigger 有硬下限 60 秒，低于它会崩。配置下限本来就是 1 分钟，
         // 这里再夹一次，防止将来有人把间隔改小。
         let secs = max(60, interval)

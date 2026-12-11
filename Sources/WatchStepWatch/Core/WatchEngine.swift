@@ -631,6 +631,21 @@ final class WatchEngine: ObservableObject {
                               windowMinutes: cfg.windowMinutes,
                               activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
 
+        // **本地投递的硬闸门**：这一轮到底谁负责，必须在任何写入之前定下来。
+        //
+        // 2026-12-12：双响的根在这一层 —— 扩展现撤 2 条、App 下一轮又排回去，
+        // `/diag` 里连续 5 条 `NSE_DROP n=2 far=2` 就是证据。光靠"事后撤链窗口"
+        // 永远追不上"不断补进来"的速度。现在改成闸门：服务器负责时，
+        // replaceChain / fireNow / armRelay 三个写入口全部挡回，并且立刻全清。
+        //
+        // 放在 switch 之前，是为了让这一轮后面所有的判定分支（包括 fireNudge）
+        // 都受同一个状态约束，不会出现"前半轮清、后半轮又写"。
+        if NotificationPlanner.shared.setServerOwned(
+            NudgePush.shared.pushAlive(maxAge: Self.watchdogGap)) {
+            AnchorStore.shared.noteChain(NotificationPlanner.shared.serverOwned
+                                         ? "闸门→服务器（本地全清）" : "闸门→本地（服务器不在）")
+        }
+
         switch decision {
         case .satisfied:
             let wasNudging = AnchorStore.shared.isNudging
@@ -1085,10 +1100,15 @@ final class WatchEngine: ObservableObject {
         //
         //   · 真收到过推送（12 分钟内） → 本地一条都不排。
         //   · 否则（POST 不通 / 一直没收到回执） → 本地排满 62 条兜底。
-        let pushAlive = !Self.remoteNudgeOnly && NudgePush.shared.pushAlive(maxAge: Self.watchdogGap)
+        // 与上面 tick 里的闸门用**同一个判据**，避免两处各自算一次而打架。
+        // 服务器负责投递时，本地不仅"不排"，还要在下面无条件全清。
+        let pushAlive = !Self.remoteNudgeOnly && NotificationPlanner.shared.serverOwned
         let localFires: [Date]
         if pushAlive {
             localFires = []                       // 零排程：服务器是唯一投递者
+            // 无条件全清（不看窗口、不看内存链长度）——
+            // 这是"扩展现撤 2 条、App 又补回去"那个死循环的终结。
+            NotificationPlanner.shared.purgeEverything()
         } else {
             // 本地链整体往后推 chainGrace 秒 —— 只在没有推送时才存在，不构成第二条时间轴。
             localFires = Self.remoteNudgeOnly ? [] : fires.map { $0.addingTimeInterval(Self.chainGrace) }
@@ -1112,7 +1132,12 @@ final class WatchEngine: ObservableObject {
             )
         }
 
-        pendingNotifications = NotificationPlanner.shared.chainCount
+        // 预排数必须来自**系统真实状态**，不是内存缓存 ——
+        // 内存里的 chain 和系统里挂着的通知不一定是同一回事（删除是异步的），
+        // 而自检页那个数就是用户判断"有没有双响"的唯一依据，不能骗人。
+        NotificationPlanner.shared.auditPending { [weak self] n in
+            DispatchQueue.main.async { self?.pendingNotifications = n }
+        }
         // 只在链真的变了才写审计。形态切换（零排程 ↔ 排满）必须留痕：
         // 这是判断"为什么这次双响/为什么哑了"唯一的一手证据。
         if changed {

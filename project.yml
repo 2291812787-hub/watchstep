@@ -18,8 +18,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "4.43"
-    CURRENT_PROJECT_VERSION: "75"
+    MARKETING_VERSION: "4.44"
+    CURRENT_PROJECT_VERSION: "76"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
