@@ -109,6 +109,16 @@ struct SelfCheckView: View {
                     .foregroundStyle(StepsUploader.shared.pendingCount() == 0 ? Color.secondary : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
 
+                // 「谁在投递」——最该一眼看到的三个数。
+                // 判断双响/哑掉的唯一入口：
+                //   投递者 = 服务器 → 预排应该是 0（本地一条都不许排）
+                //   投递者 = 本地   → 服务器没确认，预排应该 > 0
+                // 两边都有数字，就是双响。
+                Text(engine.deliverySummary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(engine.deliveryIsServer ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Text("预排：\(engine.pendingNotifications) 条" +
                      (NotificationPlanner.shared.lastFireError.map { "\n最近一次没排进去：\($0)" } ?? ""))
                     .font(.system(size: 11, design: .monospaced))

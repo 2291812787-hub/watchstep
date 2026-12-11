@@ -60,6 +60,20 @@ final class WatchEngine: ObservableObject {
     @Published private(set) var nudgesToday: Int = 0
     @Published private(set) var longestIdle: TimeInterval = 0
     @Published private(set) var pendingNotifications: Int = 0
+
+    /// 自检页用：「现在到底是谁在投递」。
+    ///
+    /// 这是判断双响/哑掉的唯一入口，比任何日志都直接：
+    ///   · 投递者 = 服务器 → 本地预排必须是 0
+    ///   · 投递者 = 本地   → 服务器没有确认，预排应该 > 0
+    /// 两边同时有东西，就是双响。
+    var deliveryIsServer: Bool { NudgePush.shared.pushAlive(maxAge: 12 * 60) }
+
+    var deliverySummary: String {
+        let confirmed = NudgePush.shared.serverConfirmedText
+        let who = deliveryIsServer ? "服务器" : "本地兜底"
+        return "投递者：\(who)\n服务器确认：\(confirmed)\n预排：\(pendingNotifications) 条"
+    }
     @Published private(set) var notificationAuth: String = "未询问"
     @Published private(set) var stepCountingAvailable: Bool = StepReader.shared.isAvailable
     @Published private(set) var lastError: String = ""

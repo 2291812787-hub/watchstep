@@ -15,6 +15,9 @@ final class NudgePush {
     private var lastCancelAt: Date?
     /// 上次同步给服务器的锚点。变了就立刻重报，不等节流。
     private var lastSyncedAnchor: Date?
+    /// 服务器**亲口确认**它会为我这一轮推送的时刻（`plan` 回包 active:true）。
+    /// `pushAlive` 只认它 —— 见 pushAlive 的注释，前两次判据都是错的。
+    private var serverConfirmedAt: Date?
 
     // MARK: - 服务器是不是还活着
 
@@ -58,22 +61,40 @@ final class NudgePush {
         }
     }
 
-    /// 推送这条路**确定在用**：最近一次 `plan()` POST 拿到了 2xx。
+    /// 推送这条路**确定在用**：服务器**亲口确认**了它会为我这一轮推。
     ///
-    /// ⚠️ 2026-12-10 深夜改。原来这里靠扩展写入的 `ws.lastPushAt` 做判据，
-    /// **但扩展和主 App 没有共享 UserDefaults（没有 App Group 授权）**，
-    /// 扩展写的是它自己的容器，主 App 永远读不到 —— 于是那个键永远是 nil，
-    /// `pushAlive` 永远是 false，本地永远接管。
-    /// **这就是"本地一个都压不下去"的根因**（`/diag` 里 23:08~23:17 每条
-    /// 都有 NSE_FIRED 证明扩展在跑，本地却照样排）。
+    /// 2026-12-11 第二次改（前两次都错了，记在这里免得再犯）：
+    /// - 第一次用扩展写的 `ws.lastPushAt` —— **扩展和主 App 不共享 UserDefaults**，
+    ///   主 App 永远读不到，判据恒为 false，本地永远接管。
+    /// - 第二次用 `lastPlanAt`（POST 成功时刻）—— 但 `sync` 有 180 秒节流，
+    ///   锚点没变就不发，于是 `lastPlanAt` 会过期，`pushAlive` 在
+    ///   true/false 之间**来回抖**：本地链排满 → 判据变真 → 撤 → 判据再过期 → 又排满。
+    ///   抖动过程中撤不干净的远处槽位就到点响了 —— 用户看到的「隔一分钟岔开一条」。
     ///
-    /// 现在换成主 App 自己一手就能拿到的证据：`plan()` 每轮 tick 都 POST 到
-    /// 服务器，拿到 2xx 就说明服务器活着、地址通、我们能推。`serverOK` 记的就是它。
-    /// 服务器活着 → 它每 tick 都在推；本地不再重复投递。
+    /// 现在：判据是**服务器回话里的 `active`**，由 `plan()` 的响应写入
+    /// （`noteServerConfirmed`）。这是"服务器亲口说它记下了这一轮、会按时推"，
+    /// 不是"我把消息发出去了"。而且 `sync` 改成不节流：每轮 tick 都发一次，
+    /// 判据一直在刷新，不会再抖。
     func pushAlive(maxAge: TimeInterval) -> Bool {
         guard serverOK else { return false }
-        guard let last = lastPlanAt else { return false }
-        return Date().timeIntervalSince(last) <= maxAge
+        guard let confirmed = serverConfirmedAt else { return false }
+        return Date().timeIntervalSince(confirmed) <= maxAge
+    }
+
+    /// 服务器在 `plan` 响应里回了 `active:true` 时记一笔。
+    /// 只在回包明确说"我记下了"时才认，光有 2xx 不算。
+    private func noteServerConfirmed(_ active: Bool) {
+        if active { serverConfirmedAt = Date() }
+        else { serverConfirmedAt = nil }
+    }
+
+    /// 自检页用：人话版的"服务器多久前确认过"。
+    var serverConfirmedText: String {
+        guard let d = serverConfirmedAt else { return "从未确认" }
+        let s = Int(Date().timeIntervalSince(d))
+        if s < 90 { return "\(s) 秒前" }
+        if s < 5400 { return "\(s / 60) 分钟前" }
+        return "\(s / 3600) 小时前"
     }
 
     /// 每轮 tick 都调用一次：把**当前锚点**同步给服务器。
@@ -84,18 +105,18 @@ final class NudgePush {
     /// 「结束靠手表」要成立，手表就必须**每次把锚点告诉服务器**，
     /// 而不只是"该催的时候顺手带一句"。
     ///
-    /// 节流：锚点没变就 3 分钟一次（够用，服务器自己有窗口判断）；
-    /// 锚点变了立刻报，不等节流。
+    /// 节流：**取消**。以前锚点没变就 180 秒才发一次，结果是
+    /// `pushAlive` 的判据（`lastPlanAt`）跟着过期，本地在"排满/撤掉"之间反复抖。
+    /// 现在每轮 tick 都发一次（tick 本身已经是 60 秒一次，不算频繁），
+    /// 判据永远新鲜，形态就不会抖。锚点变了仍然立刻发。
     func sync(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
               activeFrom: Int = 480, activeTo: Int = 1440) {
         // 先补发上次没送到的那条。断网时走够的那次上报就是这样找回来的。
         flushPending()
-        let changed = lastSyncedAnchor.map { abs($0.timeIntervalSince(anchor)) > 5 } ?? true
-        if !changed, let last = lastPlanAt, Date().timeIntervalSince(last) < 180 { return }
         lastSyncedAnchor = anchor
         plan(anchor: anchor, target: target, tickMinutes: tickMinutes,
              windowMinutes: windowMinutes, activeFrom: activeFrom, activeTo: activeTo,
-             force: changed)
+             force: true)
     }
 
     func token() -> String? {
@@ -166,17 +187,29 @@ final class NudgePush {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 12
         req.httpBody = data
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
             let ok = err == nil && (200...299).contains(code)
             // 只有真拿到 2xx 才算服务器活着。
             self?.noteHealth(ok)
+            // 关键：解析服务器回包里的 `active`。
+            // 这是**服务器亲口说**「我记下了这一轮、我会按时推」的唯一证据。
+            // 之前用 POST 成功当判据是错的 —— 那只说明消息发出去了。
+            if ok, let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let active = (obj["active"] as? Bool) ?? (obj["ok"] as? Bool) ?? false
+                let nextIn = (obj["nextIn"] as? Int) ?? -1
+                self?.noteServerConfirmed(active)
+                NetLog.mark("\(tag) confirmed active=\(active) nextIn=\(nextIn)")
+            } else if !ok {
+                self?.noteServerConfirmed(false)
+            }
             NetLog.mark("\(tag) \(code)" + (err == nil ? "" : " err"))
             // 失败就把这条留成待补发（只留最新一条，锚点是覆盖语义）。
             // CANCEL 不排队：取消是「别推了」，补发一条过期的取消没意义。
-            if !ok, tag == "PLAN", let payload = retryPayload {
+            if !ok, tag.hasPrefix("PLAN"), let payload = retryPayload {
                 UserDefaults.standard.set(payload, forKey: Self.pendingKey)
-            } else if ok, tag == "PLAN" {
+            } else if ok, tag.hasPrefix("PLAN") {
                 UserDefaults.standard.removeObject(forKey: Self.pendingKey)
             }
         }.resume()
