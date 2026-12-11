@@ -81,6 +81,10 @@ final class NudgePush {
         return Date().timeIntervalSince(confirmed) <= maxAge
     }
 
+    /// 服务器当前是否处于"暂停"状态（我们发过 cancel、还没发 resume）。
+    /// PAUSE_V1：sync() 看到它为 true 就会带上 resume 解除暂停。
+    private var pausedOnServer = false
+
     /// 服务器在 `plan` 响应里回了 `active:true` 时记一笔。
     /// 只在回包明确说"我记下了"时才认，光有 2xx 不算。
     private func noteServerConfirmed(_ active: Bool) {
@@ -114,9 +118,13 @@ final class NudgePush {
         // 先补发上次没送到的那条。断网时走够的那次上报就是这样找回来的。
         flushPending()
         lastSyncedAnchor = anchor
+        // PAUSE_V1：暂停过之后就显式带 resume，否则服务器会一直保持暂停态。
+        // 服务端语义是「暂停期间收到 plan 一律不复活」，恢复必须明确说一句。
+        let needResume = pausedOnServer
+        pausedOnServer = false
         plan(anchor: anchor, target: target, tickMinutes: tickMinutes,
              windowMinutes: windowMinutes, activeFrom: activeFrom, activeTo: activeTo,
-             force: true)
+             force: true, resume: needResume)
     }
 
     func token() -> String? {
@@ -135,12 +143,13 @@ final class NudgePush {
     /// 一起交给服务器：服务器自己看时钟，过了时段就不推 —— 表睡着时没人
     /// 告诉它「该收工了」，只能靠它自己知道。
     func plan(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
-              activeFrom: Int = 480, activeTo: Int = 1440, force: Bool = false) {
+              activeFrom: Int = 480, activeTo: Int = 1440, force: Bool = false,
+              resume: Bool = false) {
         guard let t = token(), !t.isEmpty else { return }
         if !force, let last = lastPlanAt, Date().timeIntervalSince(last) < 45 { return }
         lastPlanAt = Date()
         lastCancelAt = nil
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "token": t,
             "anchor": anchor.timeIntervalSince1970,
             "target": target,
@@ -149,18 +158,26 @@ final class NudgePush {
             "activeFrom": activeFrom,
             "activeTo": activeTo
         ]
+        // PAUSE_V1：服务端暂停期间收到 plan 一律不复活，恢复必须显式 resume。
+        if resume { body["resume"] = true }
         post(body, tag: "PLAN")
     }
 
-    /// 走够了 / 充电 / 摘下 / 非活动时段 —— 让服务器停止再推。
+    /// 走够了 / 充电 / 摘下 / 非活动时段 —— 让服务器**暂停**推送。
     ///
-    /// 充电时表在充电座上，App 靠常驻会话一直醒着，每 tick 都会走到这里；
-    /// 300 秒的节流只是防止把同一条 cancel 打成刷屏。
+    /// PAUSE_V1（2026-12-11）：服务端把 `cancel` 的语义改成了「进入暂停态」，
+    /// 暂停期间收到 plan 一律不复活。手表这里只要标记 `pausedOnServer = true`，
+    /// 下一次需要推送时 `sync()` 会自动带上 `resume:true` 把它解除。
+    ///
+    /// 为什么不再用"删掉计划"：用户按暂停后，sync() 每轮 tick 还在发 plan，
+    /// 一收到 plan 就把计划重建了 —— 日志铁证 07:03:19 cancel → 07:06:01 push，
+    /// 连推几十分钟。暂停必须是**状态**，不是一次动作。
     func cancel() {
         guard let t = token(), !t.isEmpty else { return }
         if let last = lastCancelAt, Date().timeIntervalSince(last) < 300 { return }
         lastCancelAt = Date()
         lastPlanAt = nil
+        pausedOnServer = true
         post(["token": t, "cancel": true], tag: "CANCEL")
     }
 
