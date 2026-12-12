@@ -64,14 +64,15 @@ jobs:
             echo
             echo "======== 末尾 ========"
             tail -25 /tmp/build-ios.log 2>/dev/null
-          } > /tmp/out/report.txt
-          cd /tmp/out
-          git init -q -b meditation-report
-          git config user.email ci@local
-          git config user.name ci
+          } > report-compile.txt
+          # 深克隆（report 分支历史很长），拿旧报告先合并，避免两条作业互相覆盖
+          rm -rf /tmp/rep && git clone -q --depth 1 -b meditation-report \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/rep || mkdir -p /tmp/rep
+          cd /tmp/rep
+          cp "$GITHUB_WORKSPACE/report-compile.txt" report.txt
           git add report.txt
-          git commit -q -m "report $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:meditation-report
+          git -c user.email=ci@local -c user.name=ci commit -q --allow-empty -m "compile report $GITHUB_RUN_ID"
+          git push -f origin HEAD:meditation-report 2>&1 | tail -2
 
   format:
     name: 提交格式自检
@@ -83,13 +84,10 @@ jobs:
         with:
           ref: meditation-build
       - name: 跑格式校验
-        env:
-          ST: ${{ job.status }}
         run: |
           set -e
           # 直接用 swift 跑（脚本里 @main 不可用）
-          swift Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift 2>&1 | tee /tmp/fc.log
-          echo "== 提交格式自检 ok" > /tmp/out/fmt.txt
+          swift Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift 2>&1 | tee "$GITHUB_WORKSPACE/fc.log"
 
       - name: 回报
         if: always()
@@ -99,14 +97,15 @@ jobs:
             echo "job=format"
             echo "status=${{ job.status }}"
             echo "======== 输出 ========"
-            cat /tmp/fc.log 2>/dev/null || echo "(无输出，步骤可能没跑到)"
+            cat "$GITHUB_WORKSPACE/fc.log" 2>/dev/null || echo "(无输出，步骤可能没跑到)"
             echo "======== 文件在不在 ========"
             ls Sources/Core Sources/FormatCheck
-          } >> /tmp/out/report.txt
-          cd /tmp/out
-          git init -q -b meditation-report
-          git config user.email ci@local
-          git config user.name ci
-          git add report.txt
-          git commit -q -m "format report $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:meditation-report 2>&1 | tail -2
+          } > format-note.txt
+          # 单独写进 format.txt，别和编译那份互相覆盖
+          rm -rf /tmp/rep2 && git clone -q --depth 1 -b meditation-report \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/rep2 || mkdir -p /tmp/rep2
+          cd /tmp/rep2
+          cp "$GITHUB_WORKSPACE/format-note.txt" format.txt
+          git add format.txt
+          git -c user.email=ci@local -c user.name=ci commit -q --allow-empty -m "format report $GITHUB_RUN_ID"
+          git push -f origin HEAD:meditation-report 2>&1 | tail -2
