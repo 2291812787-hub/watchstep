@@ -75,14 +75,13 @@ jobs:
 
   format:
     name: 提交格式自检
-    runs-on: ubuntu-latest
+    # 用 macOS runner：Xcode 自带 swift，不需要再装一个 swift-actions/setup-swift
+    # （2026-12-12 它 step 3 秒失败，导致这条检查一直是红的、等于没在检查）
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: meditation-build
-      - uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "5.10"
       - name: 跑格式校验
         env:
           ST: ${{ job.status }}
