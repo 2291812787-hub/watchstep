@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>打坐</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>WKApplication</key>
+  <true/>
+  <key>WKCompanionAppBundleIdentifier</key>
+  <string>top.webchangming.meditation</string>
+  <key>WKRunsIndependentlyOfCompanionApp</key>
+  <false/>
+  <key>NSHealthShareUsageDescription</key>
+  <string>只读取打坐时段的安静心率与心率变异性（SDNN）。</string>
+  <key>NSHealthUpdateUsageDescription</key>
+  <string>不写入健康数据，此权限仅用于读取心率与心率变异性。</string>
+  <key>WKBackgroundModes</key>
+  <array>
+    <string>workout-processing</string>
+  </array>
+</dict>
+</plist>

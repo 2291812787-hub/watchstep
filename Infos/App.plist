@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>打坐</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>NSHealthShareUsageDescription</key>
+  <string>只读取打坐时段的安静心率与心率变异性（SDNN），用来记录这一次打坐放松得怎么样。数据只存在你和 Muse 的服务器上，不上传任何第三方。</string>
+  <key>NSHealthUpdateUsageDescription</key>
+  <string>不写入健康数据，此权限仅用于读取心率与心率变异性。</string>
+  <key>LSApplicationQueriesSchemes</key>
+  <array>
+    <string>shortcuts</string>
+  </array>
+  <key>UILaunchScreen</key>
+  <dict/>
+</dict>
+</plist>

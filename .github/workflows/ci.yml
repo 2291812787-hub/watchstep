@@ -1,142 +1,91 @@
-name: build
+name: meditation (build)
 
 on:
   push:
-    branches: [main]
+    branches: [meditation-build]
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# 排队中的旧 run 会被同一 workflow 的新 run 顶掉，macOS runner 尤其明显。
-# 关掉并发取消，保证每个提交都真的编译过；同时避免 report 分支被并发写坏。
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  test:
-    name: 逻辑测试
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: swift test
-        run: set -o pipefail; swift test 2>&1 | tee /tmp/test.log
-      - name: 回报结果
-        if: always()
-        env:
-          ST: ${{ job.status }}
-        run: |
-          mkdir -p /tmp/out
-          {
-            echo "job=test"
-            echo "status=$ST"
-            echo "sha=$GITHUB_SHA"
-            echo "run_id=$GITHUB_RUN_ID"
-            echo "time=$(date -u +%FT%TZ)"
-            echo
-            echo "======== 日志（末尾 200 行）========"
-            tail -200 /tmp/test.log 2>/dev/null
-          } > /tmp/out/report.txt
-          cd /tmp/out
-          git init -q -b ci-test
-          git config user.email ci@local
-          git config user.name ci
-          git add report.txt
-          git commit -q -m "test report $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:ci-test
-
-  ipa:
-    name: 无签名 IPA
+  compile:
+    name: 编译
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: meditation-build
+
       - name: 安装 XcodeGen
         run: brew install xcodegen
-      - name: 写入构建标识
-        run: |
-          SHA=$(echo "${{ github.sha }}" | cut -c1-7)
-          cat > Sources/WatchStepCore/BuildInfo.swift <<EOF
-          enum BuildInfo {
-              /// 由 CI 在编译前写入：短提交号 + 构建序号。
-              static let stamp = "v9-${SHA}-${{ github.run_number }}"
-              static let sha = "${SHA}"
-          }
-          EOF
-          cat Sources/WatchStepCore/BuildInfo.swift
+
       - name: 生成工程
-        run: xcodegen generate
-      - name: 编译
-        id: build
-        continue-on-error: true
+        run: |
+          set -e
+          xcodegen generate
+          xcodebuild -list -project Meditation.xcodeproj
+
+      - name: 编译 iOS
         run: |
           set -o pipefail
           xcodebuild build \
-            -project WatchStep.xcodeproj \
-            -scheme WatchStep \
+            -project Meditation.xcodeproj \
+            -scheme Meditation \
             -destination 'generic/platform=iOS' \
             -configuration Release \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            2>&1 | tee /tmp/build.log
-      - name: 打包未签名 IPA
+            2>&1 | tee /tmp/build-ios.log
+
+      - name: 静态检查：不许出现「硬凑 HRV」的痕迹
         run: |
-          set -o pipefail
-          xcodebuild archive \
-            -project WatchStep.xcodeproj \
-            -scheme WatchStep \
-            -destination 'generic/platform=iOS' \
-            -configuration Release \
-            -archivePath /tmp/WatchStep.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            2>&1 | tee /tmp/archive.log
-          rm -rf /tmp/Payload && mkdir -p /tmp/Payload
-          cp -R /tmp/WatchStep.xcarchive/Products/Applications/WatchStep.app /tmp/Payload/
-          cd /tmp && zip -qry WatchStep.ipa Payload
-          ls -lh /tmp/WatchStep.ipa
-          echo "WATCH bundle:" && ls /tmp/Payload/WatchStep.app/Watch 2>/dev/null || echo "（无内嵌 Watch 目录）"
-          echo "=== 手表 Info.plist 关键键 ==="
-          plutil -p /tmp/Payload/WatchStep.app/Watch/WatchStepWatch.app/Info.plist \
-            | grep -E "WKWatchOnly|WKBackgroundModes|NSMotion|CFBundleDisplayName|MinimumOSVersion|UIDeviceFamily" || echo "（缺键！）"
-      - name: 回报结果
+          set -e
+          if grep -rn "LF/HF\s*=" Sources; then
+            echo "::error::发现自行计算的 HRV 指标，违反红线"; exit 1
+          fi
+          echo "OK：没有自行计算的指标"
+
+      - name: 回报
         if: always()
         env:
           ST: ${{ job.status }}
         run: |
           mkdir -p /tmp/out
           {
-            echo "job=ipa"
+            echo "job=compile"
             echo "status=$ST"
-            # 编译失败时把关键错误行写进报告，否则从手机上根本看不到 CI 日志
-            if [ "$ST" != "success" ]; then
-              echo "--- 编译错误 ---"
-              grep -m 40 -E "error:|note: |The following build commands failed" /tmp/build.log 2>/dev/null \
-                | sed 's|/Users/runner/work/[^/]*/[^/]*/||g' | head -60 || echo "(无 /tmp/build.log)"
-              echo "--- 归档错误 ---"
-              grep -m 20 -E "error:|BUILD FAILED" /tmp/archive.log 2>/dev/null | head -25 || true
-              echo "--- 报告完 ---"
-            fi
             echo "sha=$GITHUB_SHA"
             echo "run_id=$GITHUB_RUN_ID"
-            echo "time=$(date -u +%FT%TZ)"
-            echo "ipa_bytes=$(stat -f%z /tmp/WatchStep.ipa 2>/dev/null || echo 0)"
+            if [ "$ST" != "success" ]; then
+              echo "--- 错误 ---"
+              grep -m 60 -E "error:|The following build commands failed" /tmp/build-ios.log 2>/dev/null \
+                | sed "s|/Users/runner/work/[^/]*/[^/]*/||g" | sort -u || echo "(no log)"
+            fi
             echo
-            echo "======== 所有 error 行 ========"
-            grep -h "error:" /tmp/build.log /tmp/archive.log 2>/dev/null | sort -u | head -40
-            echo "（以上为全部）"
-            echo
-            echo "======== 编译日志末尾 ========"
-            tail -25 /tmp/build.log 2>/dev/null
-            echo
-            echo "======== 打包日志末尾 ========"
-            tail -15 /tmp/archive.log 2>/dev/null
+            echo "======== 末尾 ========"
+            tail -25 /tmp/build-ios.log 2>/dev/null
           } > /tmp/out/report.txt
-          if [ -f /tmp/WatchStep.ipa ]; then
-            cp /tmp/WatchStep.ipa /tmp/out/WatchStep.ipa
-          fi
           cd /tmp/out
-          git init -q -b ci-build
+          git init -q -b meditation-report
           git config user.email ci@local
           git config user.name ci
-          git add report.txt WatchStep.ipa 2>/dev/null || git add report.txt
-          git commit -q -m "ipa report $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:ci-build
+          git add report.txt
+          git commit -q -m "report $GITHUB_RUN_ID"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:meditation-report
+
+  format:
+    name: 提交格式自检
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: meditation-build
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "5.10"
+      - name: 跑格式校验
+        run: |
+          set -e
+          swiftc -O Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift -o /tmp/fc
+          /tmp/fc | tee /tmp/fc.log
+          grep -q ALL_PASS /tmp/fc.log

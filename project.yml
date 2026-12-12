@@ -1,210 +1,67 @@
-# XcodeGen 工程描述 —— 不需要 Mac，CI 上自动生成 .xcodeproj
-# 关键：CI 出的是**无签名包**，所有权限由本地 zsign 按苹果下发的描述文件补，
-# 所以可以用免费 Apple ID + iLoader 自签，7 天重刷一次即可。
-name: WatchStep
-
+name: Meditation
 options:
   bundleIdPrefix: top.webchangming
   deploymentTarget:
-    iOS: "16.0"
-    # 8.0 → 10.0：复杂功能用的 WidgetKit 扩展要求不低于宿主 App。
-    # 宿主 8.0 / 扩展 10.0 这种组合 Xcode 会直接报错
-    # （"The app extension has a deployment target greater than the
-    # containing app's"），而且 accessory 那几款表盘槽位本来也要 watchOS 9+。
-    # 这台表是 watchOS 27，抬到 10.0 没有任何代价。
-    watchOS: "10.0"
+    iOS: "17.0"
   createIntermediateGroups: true
-  groupSortPosition: top
 
 settings:
   base:
-    MARKETING_VERSION: "4.44"
-    CURRENT_PROJECT_VERSION: "76"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
-    # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # CI 里用文件名指定描述文件（这里是新的 bundle id，没用 Xcode 自动匹配）
+    APP_PROFILE_NAME: ""
+    WATCH_PROFILE_NAME: ""
 
 targets:
-  # ---------- iOS 壳：只是容器 ----------
-  WatchStep:
+  Meditation:
     type: application
     platform: iOS
     sources:
-      - Sources/WatchStep
-      - path: Resources/Assets.xcassets
-        buildPhase: resources
+      - Sources/App
+      - Sources/Core
+    info:
+      path: Infos/App.plist
+      properties:
+        CFBundleDisplayName: 打坐
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        LSApplicationQueriesSchemes:
+          - shortcuts
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 催步
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.meditation
+        CODE_SIGN_ENTITLEMENTS: Sources/App/Meditation.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: "$(APP_PROFILE_NAME)"
         TARGETED_DEVICE_FAMILY: "1"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # 2026-12-10 上传校验：「WatchStep.app」缺这两条用途串。
-        # 壳自己没代码，但 healthkit 权限在宿主上，校验按宿主实体看。
-        INFOPLIST_KEY_NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
-        INFOPLIST_KEY_NSHealthUpdateUsageDescription: 不写入任何健康数据；申请写入权限仅用于满足系统要求，数据只留在本机。
-        INFOPLIST_KEY_NSMotionUsageDescription: 读取步数，用于判断你有没有走动。
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器。
-        CODE_SIGNING_ALLOWED: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Apple Distribution"
-        DEVELOPMENT_TEAM: M9J47QVZX7
-        PROVISIONING_PROFILE_SPECIFIER: "WatchStep AS app"
-    dependencies:
-      - target: WatchStepWatch
-        embed: true
+        INFOPLIST_KEY_NSHealthShareUsageDescription: 只读取打坐时段的安静心率与心率变异性（SDNN），用来记录这一次打坐放松得怎么样。数据只存在你和 Muse 的服务器上，不上传任何第三方。
+        INFOPLIST_KEY_NSHealthUpdateUsageDescription: 不写入健康数据，此权限仅用于读取心率与心率变异性。
 
-  # ---------- watchOS 独立 App：真正的全部逻辑 ----------
-  WatchStepWatch:
+  MeditationWatch:
     type: application
     platform: watchOS
     sources:
-      - path: Sources/WatchStepWatch
-        excludes:
-          - "Info.plist"
-      - path: Sources/WatchStepCore
-      - path: Sources/WatchStepShared
-      - path: Resources/Assets.xcassets
-        buildPhase: resources
-    dependencies:
-      - target: WatchStepWidget
-        embed: true
-      - target: WatchStepNSE
-        embed: true
+      - Sources/WatchApp
+      - Sources/Core
     info:
-      path: Sources/WatchStepWatch/Info.plist
+      path: Infos/WatchApp.plist
       properties:
-        CFBundleDisplayName: 催步
-        CFBundleName: WatchStep
-        # 版本号必须和 iPhone 端一致：Apple 要求 companion app 与手表 app 的
-        # CFBundleShortVersionString / CFBundleVersion 相同，否则 installd 可能
-        # 拒绝安装或事后被 watchOS 移除。Xcode 会展开 $(...) 构建变量。
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # SwiftUI 单 target watchOS app（无 WatchKit Extension）必须声明 WKApplication=true，
-        # 否则 installd 报 InvalidWatchKitApp 拒绝安装（"does not have a WKWatchKitApp or
-        # WKApplication key set to true in its Info.plist"）。
-        # 传统 WatchKit 2.0 app（带 WatchKit Extension）才用 WKWatchKitApp=true。
         WKApplication: true
-        WKWatchOnly: false
-        WKCompanionAppBundleIdentifier: top.webchangming.step
-        WKBackgroundModes:
-          - self-care
-        NSMotionUsageDescription: 读取步数，用于判断你这两天有没有走动。
-        # 手表自己读睡眠必须声明这一条，否则 requestAuthorization 立刻失败。
-        NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
-        # 2026-12-10 TestFlight 上传被拒：代码引用了 HKHealthStore 的写接口，
-        # 即使我们不写数据，Info.plist 也必须给理由串，否则上传校验不过。
-        NSHealthUpdateUsageDescription: 不写入任何健康数据；申请写入权限仅用于满足系统对读取步数/睡眠数据的调用要求，数据只留在本机。
-        NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器，把每天走的步数传上去。
-        # 【4.15 关键修复】必须声明 NSLocalNetworkUsageDescription。
-        #
-        # 系统弹「允许"催步"查找并连接本地网络上的设备？」的前提，是 App 先
-        # 声明自己要联网。这个键一直缺着，所以系统**从不询问，直接判定无权限**，
-        # 表现就是：路径 unsatisfied、请求 18ms 被弹回 -1004、自检三条齐红。
-        # 这与"用户点了没生效"完全不同 —— 是压根没有那条授权记录。
-        #
-        # 只在全新安装时才会问一次；覆盖安装沿用旧记录，所以旧记录一旦是
-        # "拒/错位"，重装多少次都不会再问。这就是"有时运气好弹一次"的来源。
-        #
-        # 注意：这里**仍然不加** NSAppTransportSecurity / NSAllowsLocalNetworking。
-        # 2.4(14) 踩过的坑：NSAllowsLocalNetworking 一出现，NSAllowsArbitraryLoads
-        # 会被系统忽略，而 LocalNetworking 只覆盖 .local / 无点主机名、不覆盖 IP
-        # 字面量 —— 局域网没放开、公网通行证还作废。公网走 HTTPS 本来就够用，
-        # 所以 ATS 一律不碰；本地网络权限与 ATS 是两件独立的事。
-        UIDeviceFamily:
-          - 4
+        WKCompanionAppBundleIdentifier: top.webchangming.meditation
+        WKRunsIndependentlyOfCompanionApp: false
+        CFBundleDisplayName: 打坐
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step.watchkitapp
-        COMPANION_BUNDLE_ID: top.webchangming.step
-        SKIP_INSTALL: NO
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGNING_ALLOWED: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Apple Distribution"
-        DEVELOPMENT_TEAM: M9J47QVZX7
-        PROVISIONING_PROFILE_SPECIFIER: "WatchStep AS watchkitapp"
-        SWIFT_OBJC_BRIDGING_HEADER: ""
-
-  # ---------- 表盘复杂功能（WidgetKit 扩展） ----------
-  #
-  # 为什么必须新建一个 .appex：这是 SwiftUI 单 target 的 watchOS App
-  # （WKApplication=true，没有 WatchKit Extension），而复杂功能的数据源
-  # 必须有个容器来承载。ClockKit 那条老路需要 Extension 才能挂 datasource，
-  # 我们这里无处可挂，所以只能走 WidgetKit 扩展。
-  #
-  # 代价是 IPA 里多一层嵌套 bundle，iloader 要单独为它签名 —— 这是本步唯一的风险点。
-  WatchStepWidget:
-    type: app-extension
-    platform: watchOS
-    deploymentTarget:
-      watchOS: "10.0"
-    sources:
-      - path: Sources/WatchStepWidget
-        excludes:
-          - "Info.plist"
-      - path: Sources/WatchStepShared
-    info:
-      path: Sources/WatchStepWidget/Info.plist
-      properties:
-        CFBundleDisplayName: 步数进度
-        # 扩展的版本号必须和主 App、手表 App 完全一致，否则 installd 直接拒绝
-        # （"The CFBundleVersion of an app extension must match that of its
-        # containing parent app"）。三处都走同一组构建变量，不要手写数字。
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # 这一条以前漏了，是表盘永远不动的真凶。
-        # 扩展里用 CMPedometer 读步数，缺少这句 watchOS 会直接终止扩展进程，
-        # 表现就是：步数冻结、进度条冻结，只有系统自己画的倒计时还在走。
-        NSMotionUsageDescription: 读取步数，用于在表盘显示本轮进度。
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step.watchkitapp.widget
+        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.meditation.watchkitapp
+        CODE_SIGN_ENTITLEMENTS: Sources/WatchApp/MeditationWatch.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: "$(WATCH_PROFILE_NAME)"
+        TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
-        CODE_SIGNING_ALLOWED: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Apple Distribution"
-        DEVELOPMENT_TEAM: M9J47QVZX7
-        PROVISIONING_PROFILE_SPECIFIER: "WatchStep AS widgets"
-
-  # 通知改写扩展：推送到达的那一刻，在这里现查步数、把正文改成本轮真实的
-  # 剩余步数。本地预排的通知做不到这一点 —— 系统不允许在弹出前跑代码。
-  WatchStepNSE:
-    type: app-extension
-    platform: watchOS
-    deploymentTarget:
-      watchOS: "10.0"
-    sources:
-      - path: Sources/WatchStepNSE
-        excludes:
-          - "Info.plist"
-    info:
-      path: Sources/WatchStepNSE/Info.plist
-      properties:
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # 和小组件同一个坑：扩展里用 CMPedometer 必须声明，否则进程被直接终止
-        NSMotionUsageDescription: 读取步数，用于把提醒里的数字算成此刻真实的剩余步数。
-        # 2026-12-10 上传校验要求每个 bundle 的 Info.plist 都有它。
-        CFBundleDisplayName: 催步
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.usernotifications.service
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: top.webchangming.step.watchkitapp.NotificationService
-        SKIP_INSTALL: YES
-        CODE_SIGNING_ALLOWED: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Apple Distribution"
-        DEVELOPMENT_TEAM: M9J47QVZX7
-        PROVISIONING_PROFILE_SPECIFIER: "WatchStep AS NotificationService"
-
+        INFOPLIST_KEY_NSHealthShareUsageDescription: 只读取打坐时段的安静心率与心率变异性（SDNN）。
+        INFOPLIST_KEY_NSHealthUpdateUsageDescription: 不写入健康数据，此权限仅用于读取心率与心率变异性。
