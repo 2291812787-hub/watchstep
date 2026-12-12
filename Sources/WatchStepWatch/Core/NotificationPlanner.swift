@@ -202,7 +202,7 @@ final class NotificationPlanner {
     /// 2026-12-12：kickoff 是本地唯一该活着的通知 —— 它负责「下一轮一定会开始」。
     /// 清链的时候如果把它一起清掉，服务器一旦丢了那次 plan 就彻底没人管了。
     func purgeChainOnly() {
-        var ids = [baseID, relayID]
+        var ids = [Self.baseID, Self.relayID]
         for i in 0..<Self.maxSlots { ids.append(Self.chainID(i)) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
