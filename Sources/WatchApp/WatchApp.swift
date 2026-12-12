@@ -36,7 +36,7 @@ final class WatchVM: ObservableObject {
         let s = await timer.finish()
         // 先落盘，再试送手机。送不到不丢，下次连上再发。
         Store.shared.saveLocally(s.payload)
-        _ = WCSessionShim.send(s.payload)
+        _ = WatchSync.send(s.payload)
         result = s
         phase = .done
         WKInterfaceDevice.current().play(.success)
