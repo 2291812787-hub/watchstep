@@ -172,8 +172,8 @@ final class NotificationPlanner {
     /// 为什么不再靠扩展撤窗口：`/diag` 里 00:38~00:50 连续 5 条全是
     /// `NSE_DROP n=2 far=2` —— 扩展每次只撤掉靠近这一时刻的 2 条，远处还挂着
     /// 2 条，到点就弹。扩展现撤、App 又补，**永远追不上**。现在要么全清、要么全排。
-    private static func purgeAllLocal(center: UNUserNotificationCenter) {
-        let ids = allLocalIDs()
+    private func purgeAllLocal(center: UNUserNotificationCenter) {
+        let ids = Self.allLocalIDs()
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
@@ -288,7 +288,7 @@ final class NotificationPlanner {
         // 于是系统里那批挂在 c0..c61 名下的旧通知原样留着，到点照响。
         // 07:xx 的 `NSE_DROP n=2` 就是它还挂着的证据。
         if want.isEmpty {
-            Self.purgeAllLocal(center: center)
+            purgeAllLocal(center: center)
             chain = []
             chainBodies = []
             lastBodyRefreshAt = now
