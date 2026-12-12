@@ -23,7 +23,7 @@ settings:
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: M9J47QVZX7
     CODE_SIGN_IDENTITY: ""
 
 targets:
