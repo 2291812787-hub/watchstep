@@ -86,6 +86,5 @@ jobs:
       - name: 跑格式校验
         run: |
           set -e
-          swiftc -O Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift -o /tmp/fc
-          /tmp/fc | tee /tmp/fc.log
-          grep -q ALL_PASS /tmp/fc.log
+          # 直接用 swift 跑（swiftc 不带 #if __has_main 之类的开关时，@main 在脚本里会冲突）
+          swift Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift

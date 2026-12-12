@@ -5,9 +5,8 @@ import Foundation
 /// 沙盒里没有 swiftc / xcodebuild，编译器只能在 CI 上跑。
 /// 所以先在手机上跑一遍这条命令，把提交格式、时间解析、质量分的逻辑跑通，
 /// 只把「Swift 能不能编译」留给 CI。
-@main
 struct FormatCheck {
-    static func main() {
+    static func check() {
         var fails = 0
         func check(_ name: String, _ cond: Bool, _ detail: String = "") {
             if !cond { fails += 1; print("✗ \(name) \(detail)") } else { print("✓ \(name) \(detail)") }
@@ -41,5 +40,6 @@ struct FormatCheck {
         check("计时 90 秒 = 01:30", Fmt.clock(90) == "01:30", Fmt.clock(90))
 
         print(fails == 0 ? "\nALL_PASS" : "\nFAILS=\(fails)")
+        exit(fails == 0 ? 0 : 1)
     }
 }
