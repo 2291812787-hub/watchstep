@@ -79,6 +79,8 @@ jobs:
           xcodebuild archive \
             -project Meditation.xcodeproj \
             -scheme Meditation \
+            APP_PROFILE_NAME="${{ env.APP_PROFILE }}" \
+            WATCH_PROFILE_NAME="${{ env.WATCH_PROFILE }}" \
             -destination 'generic/platform=iOS' \
             -configuration Release \
             -archivePath "$RUNNER_TEMP/Meditation.xcarchive" \
@@ -168,9 +170,11 @@ jobs:
               tail -15 "$f"
             done
           } > "$GITHUB_WORKSPACE/ship-report.txt"
-          rm -rf /tmp/rep && git clone -q --depth 1 -b meditation-tf-report \
-            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/rep || mkdir -p /tmp/rep
-          cd /tmp/rep
+          rm -rf /tmp/rep && mkdir -p /tmp/rep && cd /tmp/rep
+          git init -q -b meditation-tf-report
+          git config user.email ci@local
+          git config user.name ci
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
           cp "$GITHUB_WORKSPACE/ship-report.txt" report.txt
           git add report.txt
           git -c user.email=ci@local -c user.name=ci commit -q --allow-empty -m "ship report $GITHUB_RUN_ID"
