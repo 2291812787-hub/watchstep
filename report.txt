@@ -1,0 +1,31 @@
+job=compile
+status=success
+sha=c651b3c0184354b0ff61c169cc5109ed2b3b0b36
+run_id=48920366042
+
+======== 末尾 ========
+GenerateDSYMFile /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app.dSYM /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app/Meditation (in target 'Meditation' from project 'Meditation')
+    cd /Users/runner/work/watchstep/watchstep
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app/Meditation -o /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app.dSYM
+
+AppIntentsSSUTraining (in target 'Meditation' from project 'Meditation')
+    cd /Users/runner/work/watchstep/watchstep
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor --infoplist-path /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app/Info.plist --temp-dir-path /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Intermediates.noindex/Meditation.build/Release-iphoneos/Meditation.build/ssu --bundle-id top.webchangming.meditation --product-path /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app --extracted-metadata-path /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app/Metadata.appintents --metadata-file-list /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Intermediates.noindex/Meditation.build/Release-iphoneos/Meditation.build/Meditation.DependencyMetadataFileList --source-file /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app/Info.plist --archive-ssu-assets
+2026-12-12 02:38:33.215 appintentsnltrainingprocessor[9406:30977] Parsing options for appintentsnltrainingprocessor
+2026-12-12 02:38:33.216 appintentsnltrainingprocessor[9406:30977] Starting AppIntents SSU YAML Generation
+2026-12-12 02:38:33.219 appintentsnltrainingprocessor[9406:30977] No AppShortcuts found - Skipping.
+
+RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app (in target 'Meditation' from project 'Meditation')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app
+
+Validate /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app (in target 'Meditation' from project 'Meditation')
+    cd /Users/runner/work/watchstep/watchstep
+    builtin-validationUtility /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app -shallow-bundle -infoplist-subpath Info.plist
+
+Touch /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app (in target 'Meditation' from project 'Meditation')
+    cd /Users/runner/work/watchstep/watchstep
+    /usr/bin/touch -c /Users/runner/Library/Developer/Xcode/DerivedData/Meditation-gynhbbpgfbqyhugyvafyuosdshzz/Build/Products/Release-iphoneos/Meditation.app
+
+** BUILD SUCCEEDED **
+
