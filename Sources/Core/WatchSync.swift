@@ -16,7 +16,10 @@ enum WCSessionShim {
     static func send(_ p: SubmitPayload) -> Bool {
         guard WCSession.isSupported() else { return false }
         let s = WCSession.default
-        guard s.activationState == .activated, s.isCompanionAppInstalled else { return false }
+        guard s.activationState == .activated else { return false }
+        #if os(watchOS)
+        guard s.isCompanionAppInstalled else { return false }
+        #endif
         guard let data = try? JSONEncoder().encode(p) else { return false }
         if s.isReachable {
             s.sendMessageData(data, replyHandler: nil, errorHandler: nil)

@@ -80,6 +80,7 @@ final class MeditationVM: ObservableObject {
             await self.backfill(env.payload)
         })
         if !lines.isEmpty || !silent { uploadLog = lines + uploadLog.filter { !lines.contains($0) } }
+        WatchSync.refresh()
         refreshPending()
         history = Store.shared.allSessions.prefix(30).map { $0 }
     }
@@ -95,7 +96,7 @@ final class MeditationVM: ObservableObject {
         if let a = v.hrAvg { updated.hr_avg = a }
         if let mn = v.hrMin { updated.hr_min = mn }
         if let mx = v.hrMax { updated.hr_max = mx }
-        if let s = v.sdnnMs, p.sdnnMs == nil || p.sdnn_source != "时域" {
+        if let s = v.sdnnMs, p.sdnn_ms == nil || p.sdnn_source != "时域" {
             updated.sdnn_ms = s
             updated.sdnn_source = "时域"
             updated.data_quality = max(p.data_quality, 4)

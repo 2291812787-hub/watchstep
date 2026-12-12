@@ -18,8 +18,10 @@ final class SessionTimer: ObservableObject {
     @Published private(set) var isPaused = false
 
     private var pauseAt: Date?
+    #if os(watchOS)
     private var workout: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    #endif
     private var ticker: Timer?
 
     var isRunning: Bool { start != nil }
@@ -48,7 +50,9 @@ final class SessionTimer: ObservableObject {
         guard isRunning, pauseAt == nil else { return }
         pauseAt = Date()
         isPaused = true
+        #if os(watchOS)
         workout?.pause()
+        #endif
     }
 
     func resume() {
@@ -56,7 +60,9 @@ final class SessionTimer: ObservableObject {
         paused += Date().timeIntervalSince(p)
         pauseAt = nil
         isPaused = false
+        #if os(watchOS)
         workout?.resume()
+        #endif
     }
 
     /// 结束并汇总。结束之后立刻调 Uploader.flush()。
@@ -104,6 +110,9 @@ final class SessionTimer: ObservableObject {
     // MARK: 心率采样（仅在手表上真正有效）
 
     private func startWorkout() async {
+        #if os(watchOS)
+        // 只有手表端有腕上心率：WorkoutSession 让手表在一次打坐里持续采样，
+        // 打坐这段的安静心率与 SDNN 才是真测的。手机端没这个能力，跳过。
         guard Health.isAvailable else { return }
         let cfg = HKWorkoutConfiguration()
         cfg.activityType = .mindAndBody
@@ -119,9 +128,11 @@ final class SessionTimer: ObservableObject {
         } catch {
             NSLog("workout session failed: \(error)")
         }
+        #endif
     }
 
     private func stopWorkout() async {
+        #if os(watchOS)
         guard let w = workout, let b = builder else { return }
         w.end()
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
@@ -131,5 +142,6 @@ final class SessionTimer: ObservableObject {
         }
         workout = nil
         builder = nil
+        #endif
     }
 }

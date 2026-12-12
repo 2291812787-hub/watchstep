@@ -9,12 +9,12 @@ import UIKit
 /// iOS 不允许 App 直接开关免打扰，但能在打坐期间「自己闭嘴」：
 /// 撤掉本 App 所有已排程通知，并登记打坐区间，区间内收到的一切本地通知直接丢弃。
 /// 打坐期间唯一会响的，是用户自己的闹钟和别的 App —— 那些靠 Focus 模式压。
-final class SilentCenter: UNUserNotificationCenterDelegate {
+final class SilentCenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = SilentCenter()
     private let key = "med.silentRange"
     private var cached: (Date, Date)?
 
-    private init() {}
+    private override init() { super.init() }
 
     func install() {
         if cached == nil { load() }
