@@ -167,11 +167,11 @@ jobs:
               echo "======== $f 末尾 ========"
               tail -15 "$f"
             done
-          } > /tmp/out/report.txt
-          cd /tmp/out
-          git init -q -b meditation-tf-report
-          git config user.email ci@local
-          git config user.name ci
+          } > "$GITHUB_WORKSPACE/ship-report.txt"
+          rm -rf /tmp/rep && git clone -q --depth 1 -b meditation-tf-report \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/rep || mkdir -p /tmp/rep
+          cd /tmp/rep
+          cp "$GITHUB_WORKSPACE/ship-report.txt" report.txt
           git add report.txt
-          git commit -q -m "ship report $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:meditation-tf-report
+          git -c user.email=ci@local -c user.name=ci commit -q --allow-empty -m "ship report $GITHUB_RUN_ID"
+          git push -f origin HEAD:meditation-tf-report 2>&1 | tail -2
