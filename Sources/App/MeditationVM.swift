@@ -80,7 +80,6 @@ final class MeditationVM: ObservableObject {
             await self.backfill(env.payload)
         })
         if !lines.isEmpty || !silent { uploadLog = lines + uploadLog.filter { !lines.contains($0) } }
-        WatchSync.refresh()
         refreshPending()
         history = Store.shared.allSessions.prefix(30).map { $0 }
     }
