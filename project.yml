@@ -11,7 +11,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Manual
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: M9J47QVZX7
     CODE_SIGN_IDENTITY: ""
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     # CI 里用文件名指定描述文件（这里是新的 bundle id，没用 Xcode 自动匹配）
