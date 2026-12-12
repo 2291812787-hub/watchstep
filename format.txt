@@ -1,0 +1,39 @@
+job=format
+status=success
+======== 输出 ========
+Sources/Core/Model.swift:21:22: error: cannot find 'Fmt' in scope
+19 |     var sourceDevice: String?
+20 | 
+21 |     var id: String { Fmt.isoLocal(start) }
+   |                      `- error: cannot find 'Fmt' in scope
+22 |     var payload: SubmitPayload {
+23 |         SubmitPayload(session_id: id,
+
+Sources/Core/Model.swift:24:35: error: cannot find 'Fmt' in scope
+22 |     var payload: SubmitPayload {
+23 |         SubmitPayload(session_id: id,
+24 |                       start_time: Fmt.isoLocal(start),
+   |                                   `- error: cannot find 'Fmt' in scope
+25 |                       end_time: Fmt.isoLocal(end),
+26 |                       duration_sec: durationSec,
+
+Sources/Core/Model.swift:25:33: error: cannot find 'Fmt' in scope
+23 |         SubmitPayload(session_id: id,
+24 |                       start_time: Fmt.isoLocal(start),
+25 |                       end_time: Fmt.isoLocal(end),
+   |                                 `- error: cannot find 'Fmt' in scope
+26 |                       duration_sec: durationSec,
+27 |                       hr_avg: hrAvg, hr_min: hrMin, hr_max: hrMax,
+======== 文件在不在 ========
+Sources/Core:
+Focus.swift
+Format.swift
+HealthKit.swift
+Model.swift
+Store.swift
+Timer.swift
+Uploader.swift
+WatchSync.swift
+
+Sources/FormatCheck:
+FormatCheck.swift
