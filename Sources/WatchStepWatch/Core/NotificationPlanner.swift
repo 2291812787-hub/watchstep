@@ -21,6 +21,21 @@ import UserNotifications
 final class NotificationPlanner {
     static let shared = NotificationPlanner()
 
+    /// 「新一轮启动」——**唯一允许存在的本地通知**，且永远只有一条。
+    ///
+    /// 2026-12-12 定案（用户反复强调、我绕了很多圈才落地的方案）：
+    ///
+    ///   本地只负责**启动新一轮**，催命期间全部交给服务器。
+    ///
+    /// 为什么需要它：服务器没有自己的时钟，它只知道手表报上来的锚点。
+    /// 走够那一刻的 `plan` 只要没送达（手表睡了/断网），服务器就永远停在上一轮，
+    /// 用户「几个小时都没人知道」—— 这个洞只能用本地兜。
+    ///
+    /// 为什么只有一条：id 固定 → 每轮重排都是**覆盖**，不会堆积。
+    /// 这跟以前的 62 条链有本质区别：那条链会自我复制、撤不干净、和服务器撞车；
+    /// 这一条只表达一件事「30 分钟后该开始下一轮」，重复了也无害。
+    static let kickoffID = "ws.kickoff"
+
     /// 立刻弹的那条用这个 id（重复投递会互相顶掉，通知中心不会堆一串）。
     static let baseID = "ws.nudge"
     /// 链上第 i 条。必须各用各的 id，否则系统里只能存在一条。
@@ -160,6 +175,10 @@ final class NotificationPlanner {
 
     /// **唯一**的本地通知 id 清单 —— 只要有一个 id 漏掉，
     /// 「服务器在时本地必须为零」这条就守不住。
+    /// 本地通知 id 清单 —— **不含 `kickoffID`**。
+    ///
+    /// 2026-12-12：kickoff 是本地唯一该活着的通知（负责「下一轮一定会开始」），
+    /// 所以任何"清场"都不能把它带上，否则服务器丢一次 plan 就彻底没人管了。
     static func allLocalIDs() -> [String] {
         var ids = [baseID, relayID]
         for i in 0..<maxSlots { ids.append(chainID(i)) }
@@ -176,6 +195,20 @@ final class NotificationPlanner {
         let ids = Self.allLocalIDs()
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// 只清「催促链」那批 id（c0..c61、接力、即时那条），**不动 kickoff**。
+    ///
+    /// 2026-12-12：kickoff 是本地唯一该活着的通知 —— 它负责「下一轮一定会开始」。
+    /// 清链的时候如果把它一起清掉，服务器一旦丢了那次 plan 就彻底没人管了。
+    func purgeChainOnly() {
+        var ids = [baseID, relayID]
+        for i in 0..<Self.maxSlots { ids.append(Self.chainID(i)) }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        chain = []
+        chainBodies = []
+        relayArmed = false
     }
 
     /// 对外的清场入口：服务器活着时每轮 tick 都调，无条件。
@@ -212,11 +245,14 @@ final class NotificationPlanner {
         }
     }
 
-    /// **前闸门**：服务器活着时，任何"新增本地通知"的调用都必须被挡回。
+    /// **已废弃（2026-12-12）**：这套「闸门」是"两个投递者互相让路"思路的产物。
+    /// 定案后的形态是本地只排 `kickoff` 一条、催促全交给服务器 ——
+    /// 两个投递者的问题**从协调变成了不存在**，所以这套状态不再使用。
     ///
-    /// 只靠事后 purge 不够：扩展现撤 2 条、下一轮 tick 又排回去，
-    /// 中间漏出来的那几条就会响。所以在**写入之前**就拦。
-    /// 由引擎在每轮 tick 开头设置（`setServerOwned`）。
+    /// 保留字段只为一个用途：`replaceChain` / `fireNow` / `armRelay` 里那道
+    /// "服务器负责时不许写"的判断还在，它们默认 `serverOwned == false`，
+    /// 也就等于**永远不会挡** —— 反正现在也没人排催促链了。
+    /// 下次清理时把这套连同 `replaceChain`、`armRelay`、接力一起删掉。
     private(set) var serverOwned = false
 
     /// 引擎每轮 tick 开头调用：告诉这里「这一轮谁负责投递」。
@@ -233,6 +269,49 @@ final class NotificationPlanner {
         }
         lastBodyRefreshAt = now
         return true
+    }
+
+    /// **排（或覆盖）那条「新一轮启动」通知**。
+    ///
+    /// 语义：`fireAt` 那一刻如果还没走够、也没人催，就该提醒一下「该起来走走了」。
+    /// 走够时调用一次，时刻 = 新锚点 + 窗口。走得很勤时会连续覆盖，
+    /// 但 id 固定，系统里永远只有一条。
+    ///
+    /// **它是本地唯一允许存在的通知**（`ws.kickoff`）。
+    /// 催促期间的那 62 条链已经整个取消 —— 那些才是和服务器撞车的根源。
+    func scheduleKickoff(at fireAt: Date, targetSteps: Int, tickMinutes: Int) {
+        // 已经在未来才排；过去的点不补（补一条"马上就响"会变成骚扰）。
+        guard fireAt.timeIntervalSinceNow > 5 else {
+            center.removePendingNotificationRequests(withIdentifiers: [Self.kickoffID])
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = Self.title
+        content.body = NudgeText.kickoff(targetSteps: targetSteps, tickMinutes: tickMinutes)
+        content.categoryIdentifier = Self.categoryID
+        content.sound = .default
+
+        var comps = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: fireAt)
+        comps.timeZone = TimeZone.current
+        center.add(UNNotificationRequest(
+            identifier: Self.kickoffID,
+            content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        ), withCompletionHandler: nil)
+        NetLog.rec("KICKOFF 排 \(Self.fmt(fireAt))")
+    }
+
+    /// 撤掉启动通知（走够后立刻重排新的，或暂停/充电时撤）。
+    func cancelKickoff() {
+        center.removePendingNotificationRequests(withIdentifiers: [Self.kickoffID])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.kickoffID])
+    }
+
+    private static func fmt(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: d)
     }
 
     /// 让系统里排着的那条链，正好等于 `fires`（未来时刻，升序）。

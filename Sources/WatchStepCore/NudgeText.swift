@@ -77,6 +77,14 @@ enum NudgeText {
         return "本轮还差 \(remain) 步（\(s)/\(target)）· 已坐 \(sit) 分钟"
     }
 
+    /// 「新一轮启动」那条的正文。
+    ///
+    /// **绝不能带步数**：它是排进去那一刻冻结的，等 30 分钟后弹出时早就不准了。
+    /// 步数由服务器那条（扩展现查 CMPedometer）负责 —— 这正是两条的分工。
+    static func kickoff(targetSteps: Int, tickMinutes: Int) -> String {
+        "该起来走走了 · 接下来每 \(max(1, tickMinutes)) 分钟提醒一次"
+    }
+
     /// "1 分钟后再提醒你一次" / "5 分钟后再提醒你一次"
     static func everyText(tickMinutes: Int) -> String {
         "\(max(1, tickMinutes)) 分钟后再提醒你一次"

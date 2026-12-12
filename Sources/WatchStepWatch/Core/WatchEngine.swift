@@ -631,20 +631,10 @@ final class WatchEngine: ObservableObject {
                               windowMinutes: cfg.windowMinutes,
                               activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
 
-        // **本地投递的硬闸门**：这一轮到底谁负责，必须在任何写入之前定下来。
-        //
-        // 2026-12-12：双响的根在这一层 —— 扩展现撤 2 条、App 下一轮又排回去，
-        // `/diag` 里连续 5 条 `NSE_DROP n=2 far=2` 就是证据。光靠"事后撤链窗口"
-        // 永远追不上"不断补进来"的速度。现在改成闸门：服务器负责时，
-        // replaceChain / fireNow / armRelay 三个写入口全部挡回，并且立刻全清。
-        //
-        // 放在 switch 之前，是为了让这一轮后面所有的判定分支（包括 fireNudge）
-        // 都受同一个状态约束，不会出现"前半轮清、后半轮又写"。
-        if NotificationPlanner.shared.setServerOwned(
-            NudgePush.shared.pushAlive(maxAge: Self.watchdogGap)) {
-            AnchorStore.shared.noteChain(NotificationPlanner.shared.serverOwned
-                                         ? "闸门→服务器（本地全清）" : "闸门→本地（服务器不在）")
-        }
+        // 2026-12-12 定案后这里不再需要"闸门"：
+        // 本地只剩 `kickoff` 一条，催促阶段本来就一条本地通知都没有，
+        // 两个投递者的问题从"协调"变成了"不存在"。
+        // 遗留的催促链由 reconcileNotifications 开头统一清掉。
 
         switch decision {
         case .satisfied:
@@ -859,37 +849,43 @@ final class WatchEngine: ObservableObject {
 
     // MARK: - 通知对账（关键）
 
-    /// 任何时刻：系统里最多一条待发通知，且它的时刻必须由当前锚点现算得出。
-    /// 撤链的唯一出口，带一条审计。
+    /// 撤掉本地的「启动」通知（kickoff），并清掉遗留的催促链。
     ///
-    /// **后台不撤**：后台判定依赖 CMPedometer 和电量/充电读取，这两个在挂起边缘
-    /// 都可能拿到失败或旧值。一旦在这里把链撤空，而 App 随即被系统挂起，
-    /// 就再没有任何东西能把它排回来 —— 用户看到的正是「响过一两声就彻底安静」。
-    /// 宁可多响，不可哑掉。
+    /// 2026-12-12：语义变了。以前它撤的是那 62 条精确链，因为链里写着
+    /// 「还差多少步」之类的数字，情况一变就必须重排，否则会撒谎。
+    /// 现在本地只剩 `kickoff` 一条，它的正文是「该起来走走了」——
+    /// **任何时刻都成立**，所以大部分情况下不需要撤，只需要在
+    /// 「不该催的时候」撤掉（充电/摘下/时段外/已走够）。
+    ///
+    /// **后台不撤** 这条保护继续保留，理由没变：
+    /// 一旦撤空而 App 随即被挂起，就再没有东西能把它排回来。
+    /// 但 kickoff 例外 —— 它的意义就是"给 App 兜底"，撤掉它反而更安全
+    /// 只有在明确"人不在状态上"（充电/摘下）时才允许后台撤。
     private func clearChain(_ why: String, now: Date, allowBackground: Bool = false) {
-        // 接力**无论前后台都要撤**。这跟精确链的规则相反，理由也相反：
-        // 精确链最多 60 条，会自己耗尽，后台误判的代价有限，所以宁可留着；
-        // 接力不会耗尽，误判一次就是整夜每分钟响 —— 那边必须宁可少响。
         NotificationPlanner.shared.disarmRelay()
 
-        // 后台默认不撤，因为「一撤空就再没人排回来」。
-        //
-        // 但充电 / 摘下是例外，而且必须是例外：用户明确要求「充电就当按了暂停，
-        // 别提醒」，那链就必须真的撤掉，否则人不在手边它照样到点震。
-        // 这一条之所以现在敢放开，是因为同时做了两件事兜住它：
-        //   ① 充电期间常驻会话不关（见上面 holdForPower），拔线 ≤60 秒就能补；
-        //   ② 下面 early return 的死路已修，任何一次 tick 都排得出链。
-        // 少了任何一件，这里放开就等于制造「链空且永远空」。
         if isBackgroundNow() && !allowBackground {
-            AnchorStore.shared.noteChain("≈ 后台想撤(\(why))，拒绝，链保持")
+            AnchorStore.shared.noteChain("≈ 后台想撤(\(why))，拒绝，kickoff 保留")
             return
         }
-        AnchorStore.shared.noteChain("✗ 撤链(\(why))")
-        NotificationPlanner.shared.replaceChain([], now: now) { _ in "" }
+        AnchorStore.shared.noteChain("✗ 撤 kickoff(\(why))")
+        NotificationPlanner.shared.purgeChainOnly()
+        NotificationPlanner.shared.cancelKickoff()
         pendingNotifications = 0
     }
 
     private func reconcileNotifications(steps: Int?, anchor: Date, now: Date, cfg: Config) {
+        // ★ 2026-12-12 定案后的形态：本地只有 `kickoff` 一条，催促全交给服务器。
+        //
+        // 这里放在**函数最前面**（早于任何 early return），只做一件事：
+        // 清掉**遗留的催促链**。老版本装过的 62 条可能还挂在系统里，
+        // 不主动清就会一直响到它们自己弹完 —— 这正是"预排显示 0 却还在响"的来源：
+        // 弹出后它从待发表消失，自检页自然看不到，但未到的那些还在。
+        //
+        // `purgeChainOnly` **不动 kickoff**：那条负责"下一轮一定会开始"，
+        // 是服务器丢一次 plan 之后唯一的兜底，任何时候都不能被连带清掉。
+        NotificationPlanner.shared.purgeChainOnly()
+
         // 会话开关必须先算：下面每一条都是 early return，
         // 放在函数末尾就会被跳过 —— 一插上充电器那次 tick 正好命中第一个 guard，
         // 会话没释放，人却在充电，白耗电。
@@ -1073,83 +1069,45 @@ final class WatchEngine: ObservableObject {
             }
         }
 
-        // ---- 两种形态，互斥 ----
+        // ================= 2026-12-12 定案：本地只负责「启动」 =================
         //
-        // 2026-12-10 重定：**推送活着时，本地一条精确链都不排**，只留一条
-        // 「看门狗」排在 now + watchdogGap。推送不在（POST 不通，或 3 个 tick
-        // 没收到过任何推送），立刻排满 62 条兜底。
+        // 用户反复强调、我绕了很多圈才真正落地的方案：
         //
-        // 为什么这次不是再调窗口：4.31 的做法是两条并行，靠扩展收到推送时按
-        // 时间窗口撤同刻槽位。实测撤不掉 —— 槽位下标会漂、逾期会被丢、25 秒
-        // 最小间隔会把 fireAt 压缩，实际排进去的时刻早就不在 anchor+i*tick+grace
-        // 的网格上，窗口永远算不中。于是同一时刻两个人一起投，用户每条提醒看两份。
-        // 那条路的天花板就在这儿，修窗口只能减少而不能消除。
+        //   启动靠手表，**每条催促只有服务器在投**，结束靠手表。
         //
-        // 互斥之后 —— 2026-12-10 晚按用户定案改：
+        // 落地形态只有两条通知，各管一件事，永不重叠：
         //
-        //   启动靠手表，**每条提醒只有服务器在投**，结束靠手表。
+        //   ① `ws.kickoff`（本地，**唯一**）：走够那一刻排在「新锚点 + 窗口」，
+        //      id 固定 → 每轮是覆盖不是新增，系统里永远只有 1 条。
+        //      它的职责只有一个：**保证下一轮一定会开始**。
+        //      服务器没有自己的时钟，只认手表报上来的锚点；那次 plan 一旦丢了，
+        //      服务器就永远停在上一轮（用户「几个小时没人知道」的洞）。
+        //      这条就是补那个洞的。
+        //   ② 服务器推送（每 tick 一条）：催促期间的**全部**提醒，扩展现查步数。
         //
-        // 本地零排程时不存在第二条时间轴，所以「一条发了、隔一分钟又来一条」
-        // 从机制上消失，不需要靠 grace / 窗口 / 超时去凑。
-        //
-        // ⚠️ 但 4.28 试过零排程，结果到点了都不响。那次的教训不是「零排程错了」，
-        // 是「零排程 + 服务器没送到 = 没有任何东西在投递」。所以这里必须有一个
-        // **确定的**判据：`NudgePush.pushAlive` 只看「最近真收到过推送」（扩展每次
-        // 投递写 ws.lastPushAt）。**绝不**在「从没收到过」时按活着处理 ——
-        // 那等于又一次把命交给单点。
-        //
-        //   · 真收到过推送（12 分钟内） → 本地一条都不排。
-        //   · 否则（POST 不通 / 一直没收到回执） → 本地排满 62 条兜底。
-        // 与上面 tick 里的闸门用**同一个判据**，避免两处各自算一次而打架。
-        // 服务器负责投递时，本地不仅"不排"，还要在下面无条件全清。
-        let pushAlive = !Self.remoteNudgeOnly && NotificationPlanner.shared.serverOwned
-        let localFires: [Date]
-        if pushAlive {
-            localFires = []                       // 零排程：服务器是唯一投递者
-            // 无条件全清（不看窗口、不看内存链长度）——
-            // 这是"扩展现撤 2 条、App 又补回去"那个死循环的终结。
-            NotificationPlanner.shared.purgeEverything()
-        } else {
-            // 本地链整体往后推 chainGrace 秒 —— 只在没有推送时才存在，不构成第二条时间轴。
-            localFires = Self.remoteNudgeOnly ? [] : fires.map { $0.addingTimeInterval(Self.chainGrace) }
-        }
+        // 那 62 条精确链彻底取消 —— 它们才是「扩展现撤 2 条、App 又补回去」
+        // 那个死循环的来源（`/diag` 里连续 5 条 `NSE_DROP n=2 far=2`）。
+        NotificationPlanner.shared.purgeChainOnly()
 
-        // 坐着的分钟数按通知**真正弹出的时刻**现算，不按现在算 ——
-        // 排程可能提前好几分钟，用 now 算会少报。
-        let changed = NotificationPlanner.shared.replaceChain(localFires, now: now) { fire in
-            // 近处的槽位一律带真实步数（App 每分钟 tick 会重写），
-            // 只有远处（liveTextWindow 之外）才退化成不带数字的定稿文案。
-            if fire.timeIntervalSince(now) > Self.liveTextWindow {
-                return NudgeText.frozenNudge(targetSteps: cfg.targetSteps,
-                                             tickMinutes: cfg.tickMinutes)
-            }
-            return NudgeText.reminder(
+        // ① 启动那条：排在「这一轮窗口到期」的时刻。
+        //    走够后 anchor 已经是新锚点，所以 deadline = anchor + window。
+        let kickoffAt = RuleEngine.deadline(anchor: anchor, config: cfg)
+        if cfg.isActive(at: kickoffAt) {
+            NotificationPlanner.shared.scheduleKickoff(
+                at: kickoffAt,
                 targetSteps: cfg.targetSteps,
-                steps: steps,
-                sittingMinutes: Int(fire.timeIntervalSince(anchor) / 60),
-                tickMinutes: cfg.tickMinutes,
-                approximate: true          // 步数是排程时的快照，醒来会重写
-            )
+                tickMinutes: cfg.tickMinutes)
+        } else {
+            NotificationPlanner.shared.cancelKickoff()
         }
 
         // 预排数必须来自**系统真实状态**，不是内存缓存 ——
-        // 内存里的 chain 和系统里挂着的通知不一定是同一回事（删除是异步的），
-        // 而自检页那个数就是用户判断"有没有双响"的唯一依据，不能骗人。
+        // 删除是异步的，内存和系统不一定是同一回事，而自检页那个数
+        // 是用户判断"有没有双响"的唯一依据，不能骗人。
         NotificationPlanner.shared.auditPending { [weak self] n in
             DispatchQueue.main.async { self?.pendingNotifications = n }
         }
-        // 只在链真的变了才写审计。形态切换（零排程 ↔ 排满）必须留痕：
-        // 这是判断"为什么这次双响/为什么哑了"唯一的一手证据。
-        if changed {
-            if pushAlive {
-                AnchorStore.shared.noteChain("推送在 → 本地零排程（服务器唯一投递）")
-                NetLog.rec("MODE=server (零本地排程)")
-            } else {
-                AnchorStore.shared.noteChain(
-                    "推送不在(\(NudgePush.shared.serverOK ? "没收到过推送回执" : "POST 不通")) → 本地排满 \(fires.count)条 \(fmt(fires[0]))→\(fmt(fires[fires.count - 1]))")
-                NetLog.rec("MODE=local (兜底 \(fires.count) 条)")
-            }
-        }
+        AnchorStore.shared.noteChain("本地仅 kickoff \(fmt(kickoffAt))；催促交给服务器")
     }
 
     private func fmt(_ d: Date) -> String {
