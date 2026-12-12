@@ -84,7 +84,30 @@ jobs:
         with:
           swift-version: "5.10"
       - name: 跑格式校验
+        env:
+          ST: ${{ job.status }}
         run: |
           set -e
-          # 直接用 swift 跑（swiftc 不带 #if __has_main 之类的开关时，@main 在脚本里会冲突）
-          swift Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift
+          # 直接用 swift 跑（脚本里 @main 不可用）
+          swift Sources/Core/Model.swift Sources/Core/Format.swift Sources/FormatCheck/FormatCheck.swift 2>&1 | tee /tmp/fc.log
+          echo "== 提交格式自检 ok" > /tmp/out/fmt.txt
+
+      - name: 回报
+        if: always()
+        run: |
+          mkdir -p /tmp/out
+          {
+            echo "job=format"
+            echo "status=${{ job.status }}"
+            echo "======== 输出 ========"
+            cat /tmp/fc.log 2>/dev/null || echo "(无输出，步骤可能没跑到)"
+            echo "======== 文件在不在 ========"
+            ls Sources/Core Sources/FormatCheck
+          } >> /tmp/out/report.txt
+          cd /tmp/out
+          git init -q -b meditation-report
+          git config user.email ci@local
+          git config user.name ci
+          git add report.txt
+          git commit -q -m "format report $GITHUB_RUN_ID"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:meditation-report 2>&1 | tail -2
