@@ -231,44 +231,8 @@ final class NotificationPlanner {
             guard let self else { completion(0); return }
             let ours = reqs.filter { $0.identifier.hasPrefix(Self.baseID) }
             guard !ours.isEmpty else { completion(0); return }
-            // 服务器负责投递却还有我方通知挂在系统里 → 一律撤掉。
-            if self.serverOwned {
-                self.center.removePendingNotificationRequests(
-                    withIdentifiers: ours.map { $0.identifier })
-                self.chain = []
-                self.chainBodies = []
-                NetLog.rec("PURGE_AUDIT 撤掉 \(ours.count) 条残留")
-                completion(0)
-                return
-            }
             completion(ours.count)
         }
-    }
-
-    /// **已废弃（2026-12-12）**：这套「闸门」是"两个投递者互相让路"思路的产物。
-    /// 定案后的形态是本地只排 `kickoff` 一条、催促全交给服务器 ——
-    /// 两个投递者的问题**从协调变成了不存在**，所以这套状态不再使用。
-    ///
-    /// 保留字段只为一个用途：`replaceChain` / `fireNow` / `armRelay` 里那道
-    /// "服务器负责时不许写"的判断还在，它们默认 `serverOwned == false`，
-    /// 也就等于**永远不会挡** —— 反正现在也没人排催促链了。
-    /// 下次清理时把这套连同 `replaceChain`、`armRelay`、接力一起删掉。
-    private(set) var serverOwned = false
-
-    /// 引擎每轮 tick 开头调用：告诉这里「这一轮谁负责投递」。
-    /// 切到服务器时立刻全清，且这一轮之后所有写入都会被前闸门挡回。
-    @discardableResult
-    func setServerOwned(_ owned: Bool, now: Date = Date()) -> Bool {
-        if owned == serverOwned { return false }
-        serverOwned = owned
-        if owned {
-            purgeAllLocal(center: center)
-            chain = []
-            chainBodies = []
-            relayArmed = false
-        }
-        lastBodyRefreshAt = now
-        return true
     }
 
     /// **排（或覆盖）那条「新一轮启动」通知**。
@@ -323,14 +287,6 @@ final class NotificationPlanner {
     /// 用现在的时刻算会少报好几分钟。
     @discardableResult
     func replaceChain(_ fires: [Date], now: Date = Date(), body: (Date) -> String) -> Bool {
-        // 前闸门：服务器负责投递时，本地一条都不许写进来。
-        // 空数组（= 要求清场）例外，那是显式撤。
-        if serverOwned && !fires.isEmpty {
-            purgeAllLocal(center: center)
-            chain = []
-            chainBodies = []
-            return false
-        }
         // 只要还在未来就得排。以前这里是 `> 1`，把「刚过去半秒」的 deadline
         // 一起丢掉 —— 那正是 5 分钟那条从没排进去的原因。
         //
@@ -475,11 +431,16 @@ final class NotificationPlanner {
     @discardableResult
     func fireNow(body: String, title: String = "起来走走", now: Date = Date(),
                  minGap: TimeInterval = 0) -> Bool {
-        // 前闸门：服务器负责投递时，本地一条都不许弹。
-        // 这是"隔一分钟岔开一条"里本地那一条的来源之一。
-        if serverOwned { return false }
-        // minGap 是最后一道物理闸门。以前没有任何闸门：判定逻辑一抖，
-        // 这里就再弹一条，用户手腕上几十秒内收到好几条一样的。
+        // fireNow 承担两件完全不同的事，**不能同一条规则管**：
+        //
+        //   ① 催促（"还差 30 步"）—— 现在只由服务器负责，本地不该弹。
+        //      这个让位由引擎层做（本地根本不排催促通知），这里不管。
+        //   ② 走够了的反馈（"本轮完成 ✓"）—— 手表自己判定的结果，
+        //      服务器根本不知道，**必须弹**。
+        //
+        // 2026-12-13 的教训：曾经用一条 `serverOwned` 闸门管这两件事，
+        // 结果 ② 被一起拦掉 —— 用户看到「走够了却没有任何提示」，
+        // 同时 ① 的震动照旧播放 —— 合起来就是「莫名震一下，但没有弹窗」。
         if minGap > 0, !canDeliver(now: now, minGap: minGap) {
             return false
         }
@@ -528,11 +489,6 @@ final class NotificationPlanner {
     /// 只在**进入催命期之后**调用。窗口还没到期就挂，会在窗口内提前响。
     func armRelay(interval: TimeInterval, title: String, body: String,
                   completion: @escaping (Bool) -> Void) {
-        // 前闸门：服务器负责投递时不许挂接力（它永不耗尽，挂上就是整夜响）。
-        if serverOwned {
-            completion(false)
-            return
-        }
         // repeats 的 trigger 有硬下限 60 秒，低于它会崩。配置下限本来就是 1 分钟，
         // 这里再夹一次，防止将来有人把间隔改小。
         let secs = max(60, interval)

@@ -638,8 +638,6 @@ final class WatchEngine: ObservableObject {
 
         switch decision {
         case .satisfied:
-            let wasNudging = AnchorStore.shared.isNudging
-
             // 挂起期间那条预排的"起来走动"可能已经被系统弹出来了（它的步数是
             // 排程时的快照，现在可能是错的）。先认账、再从通知中心撤掉，
             // 然后只发一条正确的 —— 用户不会看到"先催命、后说走够"这种自打嘴巴。
@@ -647,7 +645,6 @@ final class WatchEngine: ObservableObject {
             // 继续每分钟弹一次，一直弹到用户点开 App 为止。
             NotificationPlanner.shared.disarmRelay()
 
-            let delivered = preDelivered
             // 不在这里 cancelAll：撤光和重排之间若被系统冻结，系统里一条通知都不剩，
             // 而 App 已死、没人能补。replaceChain 会自己撤掉多余槽位。
 
@@ -666,9 +663,10 @@ final class WatchEngine: ObservableObject {
                                   tickMinutes: cfg.tickMinutes,
                                   windowMinutes: cfg.windowMinutes,
                                   activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
-            if wasNudging || delivered != nil || cfg.confirmHapticOnReset {
-                WKInterfaceDevice.current().play(.success)
-            }
+            // 震动放在**通知真的发出去之后**（见下面 achievedNotified）。
+            // 2026-12-13：这里原来是无条件 play(.success)，而后面那条
+            // 「走够了」通知可能被闸门挡掉 —— 于是用户感到一震、屏幕什么都没有，
+            // 完全不知道刚才那一下是什么。现在震动只跟着成功的通知走。
             // 「达成」也要有可见的反馈。否则用户只感到一震、屏幕上什么都没有，
             // 分不清是走够了还是又催一次。
             // 条件不能只看 wasNudging：App 挂起时是那条预排通知替我们催的，
@@ -700,12 +698,21 @@ final class WatchEngine: ObservableObject {
             let justNudged = AnchorStore.shared.lastNudgeAt.map {
                 now.timeIntervalSince($0) < quietGap
             } ?? false
+            var achievedNotified = false
             if !justNudged {
-                NotificationPlanner.shared.fireNow(
+                achievedNotified = NotificationPlanner.shared.fireNow(
                     body: "本轮完成 ✓ 已走够 \(cfg.targetSteps) 步（本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟），重新计时。",
                     title: "走够了",
                     now: now
                 )
+            }
+            // 震动跟着**实际发出的通知**走。
+            //
+            // 2026-12-13：原来这里是先 `play(.success)`、再 `fireNow`，
+            // 而 fireNow 可能被闸门挡掉 —— 于是「震了但不弹」，用户无法理解
+            // 刚才那一下是什么。现在反过来：弹出来了才震，弹不出来就不震。
+            if achievedNotified || (justNudged && !isBackgroundNow()) {
+                WKInterfaceDevice.current().play(.success)
             }
             nudgesToday = AnchorStore.shared.nudgesToday
 
@@ -787,23 +794,56 @@ final class WatchEngine: ObservableObject {
         }
     }
 
-    /// 催命：震动 + 一条立即投递的通知。
-    /// 只有震动的话，抬腕什么也看不到，用户根本不知道刚才震的是谁。
+    /// 催命：**只有在真的发出通知时才震动**。
+    ///
+    /// 2026-12-13 修「莫名震一下、但没有弹窗」：
+    /// 原来这里无条件 `play(...)` 一串触感，然后才去判断「要不要弹通知」，
+    /// 而那个判断在服务器正常时是**恒假**（服务器负责投递，本地不该弹）。
+    /// 结果就是每次 tick 到点都震一下，屏幕上什么都没有 —— 用户原话
+    /// 「莫名地震动一下，怀疑是这个震动，但实际上又没有弹窗」。
+    ///
+    /// 现在的规矩：**震动是通知的附属品，不是独立动作。**
+    /// 通知发不出去，就不震。服务器在投递时，腕上的那一下由推送本身给，
+    /// 不需要 App 再补一震。
     @discardableResult
     private func fireNudge(steps: Int, anchor: Date, now: Date, cfg: Config) -> Bool {
-        // 去重闸门放在震动之前：被抑制时连震都不震，
-        // 否则"不弹通知但一直震"同样烦人。
+        // 2026-12-13 定案后，催促**只由服务器负责**。
+        // 本地唯一的例外是「服务器确实不通」时的兜底 —— 否则用户会几小时静默。
+        // 判据用 `pushAlive`（服务器回包 active 最近确认过），不是猜。
+        guard !NudgePush.shared.pushAlive(maxAge: Self.watchdogGap) else {
+            // 服务器在投递：这里什么都不做（不弹、不震）。
+            // 以前这里是无条件 play(...)，然后才判断要不要弹 —— 于是
+            // 「震了但没有弹窗」，用户完全不知道那一下是什么。这就是根。
+            return false
+        }
+
+        // 物理去重。被抑制时连震都不震。
         let gap = Self.dedupeGap(cfg)
         if let last = AnchorStore.shared.lastNudgeAt,
            now.timeIntervalSince(last) < gap {
             AnchorStore.shared.noteChain(
-                "≈ 抑制重复催命 \(Int(now.timeIntervalSince(last)))s<" + "\(Int(gap))s")
+                "≈ 抑制重复催命 \(Int(now.timeIntervalSince(last)))s<\(Int(gap))s")
             return false
         }
 
+        // 先决定"要不要发"，发出了才震 —— 顺序不能反。
+        let delivered = NotificationPlanner.shared.fireNow(
+            body: NudgeText.liveProgress(
+                targetSteps: cfg.targetSteps,
+                steps: steps,
+                sittingMinutes: Int(now.timeIntervalSince(anchor) / 60)
+            ),
+            now: now
+        )
+        guard delivered else {
+            // 通知没发出去（被闸门挡/系统限流），那就不要留一下莫名的震动。
+            AnchorStore.shared.noteChain("≈ 通知未发出，不震动")
+            return false
+        }
+
+        // 通知真的发出去了，配一串触感。间隔 0.7 秒，
+        // 连着调用会被系统合并成一下，必须错开时间。
         let count = AnchorStore.shared.nudgesToday
-        // 每次给一串触感，间隔 0.7 秒。连着调用会被系统合并成一下，
-        // 必须错开时间，才不会被误认为错觉或系统提示。
         let seq: [WKHapticType] = count < 3
             ? [.notification, .retry]
             : [.failure, .retry, .notification]
@@ -811,30 +851,6 @@ final class WatchEngine: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7 * Double(i)) {
                 WKInterfaceDevice.current().play(h)
             }
-        }
-
-        // 只发一条：id 与兜底通知相同，正文由 NudgeText 统一生成。
-        // 以前这里另用"ws.now.<时间戳>"的 id，于是"该走了"和预排的"该走走了"
-        // 会几乎同时冒出来两条，还各说一半 —— 现在物理上不可能了。
-        //
-        // 只在**服务器这条路不通**时才本地弹。服务器活着时它每 tick 会推一条，
-        // 扩展在投递那一刻现查步数、写真实数字；这边再弹就是同一条响两次。
-        //
-        // 2026-12-10：以前这里还有一道「链上已经排着就不补」，因为那时本地链
-        // 和推送是**同时**在跑的，只能靠 chainCount 互相让位。现在两种形态互斥
-        // （见 reconcile：服务器在只留看门狗，不在才排满），chainCount 的语义变了，
-        // 那道判断会把「服务器死了、看门狗已经过去」时的兜底一并挡掉 —— 于是删掉。
-        // 正文用 liveProgress：这一刻的步数是现读的真数，不是排程快照。
-        if !Self.remoteNudgeOnly, !NudgePush.shared.serverOK,
-           NotificationPlanner.shared.chainCount == 0 {
-            NotificationPlanner.shared.fireNow(
-                body: NudgeText.liveProgress(
-                    targetSteps: cfg.targetSteps,
-                    steps: steps,
-                    sittingMinutes: Int(now.timeIntervalSince(anchor) / 60)
-                ),
-                now: now
-            )
         }
         return true
     }
