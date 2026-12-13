@@ -119,7 +119,31 @@ final class NotificationService: UNNotificationServiceExtension {
             // restart 一次都没发出去过。这是死循环的另一半原因。
             let token = (info["dev"] as? String) ?? (info["token"] as? String)
 
-            if steps >= target {
+            // ── 合理性闸门（2026-12-13）──────────────────────────────
+            //
+            // 用户实测：**一步没走，通知却说"走满了"**。
+            // 根因：`steps` 是 [anchor, now] 区间的累计值，而 anchor 可能过期
+            // （服务器给的旧锚点），于是这个区间**跨过了上一轮** ——
+            // 上一轮走完的 213 步被算进新一轮，一步没走也显示走满。
+            //
+            // 闸门：这一轮才开始多久，决定了最多可能走多少步。
+            // 人最快约 3 步/秒，给了 1.5 倍余量。超过这个上限，就一定
+            // 是区间错了 —— 宁可"这次不判走够"（下一条推送还会再判），
+            // 也绝不误报"你走满了"。
+            let age = now.timeIntervalSince(anchor)
+            let maxPlausible = Int(age * 3.0 * 1.5) + 30
+            // 第二道：锚点本身过期（比一个窗口还久）时，这个区间跨轮的
+            // 可能性极高 —— 即使步数"看起来合理"也不能当走够。
+            // 因为区间起点根本不是这一轮的起点。
+            let anchorStale = age > window + 120
+            let suspicious = steps >= target && (steps > maxPlausible || anchorStale)
+            if suspicious {
+                Self.ping("NSE_IMPLAUSIBLE", extra: [
+                    "steps": steps, "age": Int(age), "cap": maxPlausible,
+                    "anchorAge": Int(age),
+                ])
+            }
+            if steps >= target && !suspicious {
                 content.title = "走够了"
                 content.body = "本轮完成 ✓ 已走够 \(target) 步，重新计时。"
 
@@ -133,7 +157,10 @@ final class NotificationService: UNNotificationServiceExtension {
             } else {
                 content.title = "该起身走走了"
                 let sitting = max(1, Int(now.timeIntervalSince(anchor) / 60))
-                content.body = "本轮还差 \(remaining) 步（\(steps)/\(target)）· 已坐 \(sitting) 分钟"
+                // 可疑数据时不要把那个离谱的数字写进正文（用户会以为真的走了那么多）
+                let shown = suspicious ? 0 : steps
+                let shownRemain = suspicious ? target : remaining
+                content.body = "本轮还差 \(shownRemain) 步（\(shown)/\(target)）· 已坐 \(sitting) 分钟"
             }
             self.bestAttempt = content
             finish()
