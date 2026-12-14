@@ -120,6 +120,18 @@ jobs:
             --apiIssuer "$ASC_ISSUER_ID" \
             --verbose 2>&1 | tail -40
 
+      - name: Attach build to internal testing group
+        if: ${{ inputs.upload }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -e
+          # 上传成功 != 能收到。altool 只把包交给 Apple，不会分发给任何测试组；
+          # 这里显式挂到「内部测试」，否则手表上永远看不到新 build。
+          python3 tools/attach_beta.py --build "${{ inputs.build }}" --group-name 内部测试
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
