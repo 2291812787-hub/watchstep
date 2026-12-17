@@ -19,7 +19,7 @@ options:
 settings:
   base:
     MARKETING_VERSION: "4.47"
-    CURRENT_PROJECT_VERSION: "79"
+    CURRENT_PROJECT_VERSION: "86"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
@@ -48,6 +48,12 @@ targets:
         # 壳自己没代码，但 healthkit 权限在宿主上，校验按宿主实体看。
         INFOPLIST_KEY_NSHealthShareUsageDescription: 读取步数与睡眠分段，用于判断你有没有走动、并把睡眠自动同步到你的步数服务器。
         INFOPLIST_KEY_NSHealthUpdateUsageDescription: 不写入任何健康数据；申请写入权限仅用于满足系统要求，数据只留在本机。
+        # 2026-12-17：每次上传后 TestFlight 都卡在 MISSING_EXPORT_COMPLIANCE，
+        # build 进不了任何测试组、收不到安装通知。原因是从未声明出口合规，
+        # 只能每次去网页手动回答"是否使用加密"。
+        # 本 app 只用系统的 HTTPS（Apple 豁免的加密），不实现自有加密算法，
+        # 按 Apple 的规则可以直接声明「不使用非豁免加密」。
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
         INFOPLIST_KEY_NSMotionUsageDescription: 读取步数，用于判断你有没有走动。
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: 需要访问家中局域网里的步数服务器。
         CODE_SIGNING_ALLOWED: YES
