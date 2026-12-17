@@ -87,6 +87,19 @@ final class NudgePush {
     /// PAUSE_V1：sync() 看到它为 true 就会带上 resume 解除暂停。
     private var pausedOnServer = false
 
+    /// RESUME_STICKY_V1（2026-12-17）：服务器确认 `active:true` 才清 resume 标记。
+    /// 回 `active:false`（仍在暂停）时保持标记，下一次 sync 继续带 resume 重发，
+    /// 直到服务器答应为止 —— 这样一次丢包不会让两端永久失联。
+    private func confirmResume(active: Bool) {
+        guard pausedOnServer else { return }
+        if active {
+            pausedOnServer = false
+            NetLog.mark("RESUME confirmed by server")
+        } else {
+            NetLog.mark("RESUME not confirmed (active:false), will retry")
+        }
+    }
+
     /// 服务器在 `plan` 响应里回了 `active:true` 时记一笔。
     /// 只在回包明确说"我记下了"时才认，光有 2xx 不算。
     private func noteServerConfirmed(_ active: Bool) {
@@ -129,8 +142,18 @@ final class NudgePush {
         lastSyncSentAt = Date()
         // PAUSE_V1：暂停过之后就显式带 resume，否则服务器会一直保持暂停态。
         // 服务端语义是「暂停期间收到 plan 一律不复活」，恢复必须明确说一句。
+        //
+        // ★★ RESUME_STICKY_V1（2026-12-17）★★
+        // 旧写法是 `pausedOnServer = false` **无条件先清掉**，然后才发请求。
+        // 只要那一次恢复请求没送达（服务器正在重启 / 网络抖动 / App 被挂起），
+        // 标记就永久丢了 —— 手表从此以为自己已经通知过服务器，再也不带 resume；
+        // 而服务端还卡在 paused，所有 plan 一律 ignore。
+        // 2026-12-17 实测日志：08:25:21 / 08:26:09 连续 `paused (plan ignored)`，
+        // 用户明明已经恢复，服务器却一直不催。
+        //
+        // 现在：**只有服务器亲口确认 active:true 才清**（见 send 回调里的
+        // confirmResume）。没确认就一直带 resume 重发，直到它答应。
         let needResume = pausedOnServer
-        pausedOnServer = false
         plan(anchor: anchor, target: target, tickMinutes: tickMinutes,
              windowMinutes: windowMinutes, activeFrom: activeFrom, activeTo: activeTo,
              force: true, resume: needResume)
@@ -226,6 +249,9 @@ final class NudgePush {
                 let active = (obj["active"] as? Bool) ?? (obj["ok"] as? Bool) ?? false
                 let nextIn = (obj["nextIn"] as? Int) ?? -1
                 self?.noteServerConfirmed(active)
+                // RESUME_STICKY_V1：只有服务器说「我在替你推」才清 resume 标记。
+                // 它回 active:false（还在暂停）就继续带着 resume 重发。
+                self?.confirmResume(active: active)
                 NetLog.mark("\(tag) confirmed active=\(active) nextIn=\(nextIn)")
             } else if !ok {
                 self?.noteServerConfirmed(false)
