@@ -94,10 +94,18 @@ final class NotificationService: UNNotificationServiceExtension {
         // `Local.anchor` 只在 payload 里没有 anchor 时兜底。
         let anchor = anchorEpoch > 0 ? payloadAnchor : (Local.anchor ?? now)
 
-        // 最多只看最近一个 window。anchor 陈旧时这条是安全阀：
-        // 否则从几小时前算起的步数永远超过 target，一句话恒定「已走够」。
+        // 区间起点。
+        //
+        // ANCHOR_NO_CLAMP（2026-12-18）：以前是 `max(anchor, now - window)` ——
+        // 锚点一过期，起点就被悄悄拉到"最近 30 分钟"，于是**上一轮的步数被算进
+        // 新一轮**：用户坐着没动，也能凑够 150 步 → 冒一条"走满了"；
+        // 写完 Local.anchor 后又按新的 30 分钟窗口算 → 隔一会儿再冒一条。
+        // 用户看到的就是"走满了反反复复"。
+        //
+        // 宁可"读不到就不判"（下面的闸门会拦），也绝不伪造一个更晚的起点。
+        // 锚点过期时查询区间会很长，但闸门会用 age 判出来并拒绝判走够。
         let window = TimeInterval(windowMin * 60)
-        let from = max(anchor, now.addingTimeInterval(-window))
+        let from = anchor
 
         pedometer.queryPedometerData(from: from, to: now) { data, err in
             let steps = data?.numberOfSteps.intValue ?? 0
@@ -119,22 +127,32 @@ final class NotificationService: UNNotificationServiceExtension {
             // restart 一次都没发出去过。这是死循环的另一半原因。
             let token = (info["dev"] as? String) ?? (info["token"] as? String)
 
-            // ── 合理性闸门（2026-12-13）──────────────────────────────
+            // ── 合理性闸门 v2（2026-12-18）──────────────────────────────
             //
-            // 用户实测：**一步没走，通知却说"走满了"**。
-            // 根因：`steps` 是 [anchor, now] 区间的累计值，而 anchor 可能过期
-            // （服务器给的旧锚点），于是这个区间**跨过了上一轮** ——
-            // 上一轮走完的 213 步被算进新一轮，一步没走也显示走满。
+            // 用户实测（持续多天）：
+            //   · 没走满却冒出来「走满了」
+            //   · 刚冒一条「走满了」，隔一会儿又冒一条
+            //   · 「已坐 XX 分钟」的数字一直很大，步数却恒为 0
             //
-            // 闸门：这一轮才开始多久，决定了最多可能走多少步。
-            // 人最快约 3 步/秒，给了 1.5 倍余量。超过这个上限，就一定
-            // 是区间错了 —— 宁可"这次不判走够"（下一条推送还会再判），
-            // 也绝不误报"你走满了"。
+            // 根因有两层：
+            // ① `from = max(anchor, now - window)` —— 锚点过期时，区间被悄悄
+            //    拉成"最近 30 分钟"，把上一轮的步数全算进来。
+            // ② 原闸门 `maxPlausible = age * 4.5 + 30` **只跟 age 有关**：
+            //    坐 35 分钟算出来能走 9480 步，于是"150 步"根本不觉得可疑，
+            //    而真正可疑的恰恰是"这一轮才开始几分钟就满 150 步"。
+            //
+            // 新闸门按**"这一轮才开始多久"**判，但要允许"盯住主界面快走"这种真实场景：
+            // 用户明确说过「我有时候会直接看着主页面走 150 步让它尽快完成」——
+            // 150 步以正常快走速度（约 2 步/秒）一分钟就能走完，全程小跑更快。
+            // 所以上限取 2.5 步/秒 + 60 步余量：
+            //   1 分钟 → 210，走满 150 完全放行
+            //   3 分钟 → 510，正常走路也放行
+            //   15 秒 → 97，此时"已走满 150"必是跨轮脏数据，拦住
+            // 真正要拦的只有一种：**这一轮才十几十秒，却报满了 150 步**。
             let age = now.timeIntervalSince(anchor)
-            let maxPlausible = Int(age * 3.0 * 1.5) + 30
+            let maxPlausible = Int(age * 2.5) + 60
             // 第二道：锚点本身过期（比一个窗口还久）时，这个区间跨轮的
             // 可能性极高 —— 即使步数"看起来合理"也不能当走够。
-            // 因为区间起点根本不是这一轮的起点。
             let anchorStale = age > window + 120
             let suspicious = steps >= target && (steps > maxPlausible || anchorStale)
             if suspicious {

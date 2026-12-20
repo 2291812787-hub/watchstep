@@ -1,5 +1,6 @@
 import CoreMotion
 import Foundation
+import WatchKit
 
 /// 计步读取。
 ///
@@ -68,17 +69,26 @@ final class StepReader {
         // 之后点进来」这次查询拿到的仍是走够前的旧账：先判成"该催"发一条，
         // 下一轮读到真值再发"走够了"，用户手腕上就是两条互相打脸的通知。
         // 5 秒足够挡掉同一次 tick 里的重复查询，又不会把旧账带进新判定。
+        //
+        // STEPS_LIVE_V1（2026-12-18）：前台 3 秒刷一次时，5 秒缓存会把
+        // 每一步都吃掉 —— 用户看到界面几乎不动。前台缩到 0.8 秒，
+        // 后台仍是 5 秒（后台本来 60 秒一轮，缓存长点无所谓）。
+        let cacheTTL: TimeInterval = WKExtension.shared().applicationState == .background ? 5.0 : 0.8
         lock.lock()
         if let v = cachedValue, let f = cachedFrom, let t = cachedTo,
            abs(f.timeIntervalSince(from)) < 1.0,
            to >= t,
-           to.timeIntervalSince(t) < 5.0 {
+           to.timeIntervalSince(t) < cacheTTL {
             lock.unlock()
             completion(v)
             return
         }
         lock.unlock()
 
+        // 直接查 [from, to]。不要主动把 to 往前收 ——
+        // 那样等于永远少算最近一段时间，用户看到的数字只会更小。
+        // CMPedometer 的记账延迟由「高频重查 + 取最大值」来消化：
+        // 前台 1 秒一轮，缓冲一记账下一次就追上来了。
         pedometer.queryPedometerData(from: from, to: to) { [weak self] data, err in
             guard let self = self else { return }
             // 取数失败一定要留痕：CMError 105 = 运动授权没给，其余码说明别的毛病。

@@ -100,6 +100,15 @@ final class WatchEngine: ObservableObject {
     /// 最坏延迟 1 分钟，而不是 5 分钟、更不是 30 分钟。
     static let backgroundTickFloor: TimeInterval = 60
 
+    /// 前台刷新间隔。
+    ///
+    /// 2026-12-18 用户反馈：**「以前一抬腕就是新步数，现在打开主界面走很多步，
+    /// 界面上才动一点点，必须点刷新按钮才对」**。
+    /// 原来这里是 30 秒 —— 人边走边看表，30 秒才动一次，观感就是"不刷新"。
+    /// 前台本来就不该心疼那点电（屏幕亮着，耗电大头是屏幕不是计步器），
+    /// 而且 StepReader 有缓存兜底，3 秒一次不会打爆数据库。
+    static let foregroundTickFloor: TimeInterval = 1
+
     /// 催命期（坐满一个窗口还没走够）的读数间隔。
     ///
     /// 60 秒的旧值在「30 分钟 150 步」这个尺度上就是半个目标：用户走了 50 步，
@@ -207,20 +216,34 @@ final class WatchEngine: ObservableObject {
     /// 现在改成系统一有新的步数样本就叫醒我们（HealthSteps + .immediate），
     /// 醒来第一件事就是重读步数、重写整条通知链。
     ///
-    /// 防抖 15 秒：HealthKit 会因为在同步历史样本也触发，不能来一次查一次。
+    /// 防抖：HealthKit 会因为在同步历史样本也触发，不能来一次查一次。
+    ///
+    /// LIVE_STEPS_V1（2026-12-20）：原来是 **15 秒**。
+    /// 用户实测「快走时看主界面，走一步数不动一下，点刷新直接跳几十步」——
+    /// 15 秒的防抖对快走来说就是一百多步的滞后（每秒 7 步 × 15 秒）。
+    /// 慢走只差几步，快走差几十步，误差和步速成正比，正是节流窗口造成的。
+    ///
+    /// 现在：前台 0.5 秒，后台 15 秒。
+    /// 前台的重复查询由 StepReader 的缓存挡住（0.8 秒），不会打爆数据库；
+    /// 后台保持 15 秒，避免系统频繁唤醒我们耗电。
     func stepSamplesArrived() {
         let now = Date()
-        if let t = observerTickAt, now.timeIntervalSince(t) < 15 { return }
+        let gap: TimeInterval = isBackgroundNow() ? 15 : 0.5
+        if let t = observerTickAt, now.timeIntervalSince(t) < gap { return }
         observerTickAt = now
         StepReader.shared.invalidateCache()
-        tick(force: true)
+        tick(force: false)
     }
 
-    /// 前台定时器：每 30 秒看一眼。真正的步数查询有缓存，不会打爆数据库。
+    /// 前台定时器：每 3 秒看一眼（前台），后台交给 backgroundTickFloor 兜住。
+    /// 2026-12-18 从固定 30 秒改成按前后台分开 —— 30 秒对"边走边看"太慢，
+    /// 用户看到的就是"走了半天界面不动，点刷新才对"。
     private func startTicker() {
         timer?.invalidate()
-        let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            self?.tick(force: false)
+        let t = Timer(timeInterval: Self.foregroundTickFloor, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            // 后台时不 force，让 tick 内部那 60 秒节流生效，省电
+            self.tick(force: false)
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -229,7 +252,16 @@ final class WatchEngine: ObservableObject {
     /// 现在是不是在后台。仅用于留痕，不参与任何判定 —— 判定答错一次就会
     /// 静默一整天，所以宁可判定只看时间，视角只用来记账。
     private func isBackgroundNow() -> Bool {
-        return WKExtension.shared().applicationState != .active
+        // FRONT_FIX_V1（2026-12-20）
+        //
+        // 原来写的是 `applicationState != .active` —— **把 .inactive 也算成后台了**。
+        // 而 watchOS 上「手腕放下但 App 还在屏幕上」就是 .inactive，
+        // 抬手的一瞬间也常常先是 .inactive 再变 .active。
+        // 后果：用户盯着主界面看，却被当成后台，走 60 秒节流 ——
+        // 步数半天不动，点一下刷新才跳（用户 2026-12-20 实测：108 → 112）。
+        //
+        // 只有真正退到后台（.background）才算后台。
+        return WKExtension.shared().applicationState == .background
     }
 
     // MARK: - 主循环
@@ -699,13 +731,22 @@ final class WatchEngine: ObservableObject {
                 now.timeIntervalSince($0) < quietGap
             } ?? false
             var achievedNotified = false
-            if !justNudged {
-                achievedNotified = NotificationPlanner.shared.fireNow(
-                    body: "本轮完成 ✓ 已走够 \(cfg.targetSteps) 步（本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟），重新计时。",
-                    title: "走够了",
-                    now: now
-                )
-            }
+            // ★★ ACHIEVED_ALWAYS（2026-12-18）★★
+            //
+            // 原来这里是 `if !justNudged { fireNow("走够了") }` ——
+            // 只要 3 分钟内刚催过你，达成通知就被跳过。
+            // 用户实测：「我走满了，通知一句话都没说，要等服务器下一条推送。」
+            //
+            // 而这个抑制本来是用来防「前一条说还差 8 步、马上又来一条说走满了」
+            // 的双响。但两条消息语义完全不同：
+            //   · 「还差 8 步」—— 提醒，可以被后面的事实顶掉
+            //   · 「走够了」  —— 结果，**没有它用户就不知道这一轮结束了**
+            // 宁可偶尔多一条结果通知，也不能让人不知道已经完成。
+            achievedNotified = NotificationPlanner.shared.fireNow(
+                body: "本轮完成 ✓ 已走够 \(cfg.targetSteps) 步（本轮 \(Int(now.timeIntervalSince(effAnchor) / 60)) 分钟），重新计时。",
+                title: "走够了",
+                now: now
+            )
             // 震动跟着**实际发出的通知**走。
             //
             // 2026-12-13：原来这里是先 `play(.success)`、再 `fireNow`，

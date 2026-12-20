@@ -463,7 +463,20 @@ final class NotificationPlanner {
         content.categoryIdentifier = Self.categoryID
         content.sound = .default
 
-        let request = UNNotificationRequest(identifier: Self.baseID, content: content, trigger: nil)
+        // RELIABLE_FIRE_V1（2026-12-18）
+        //
+        // 原来是 `trigger: nil`（即时投递）。它要求**此刻进程还活着**才能投出去；
+        // 手表 App 常常在判定完的下一瞬就被系统挂起，于是：
+        //   · 手腕上只剩一下震（通知已经被系统接受？不，是链上那条的震动）
+        //   · 屏幕是空的，什么都没有
+        //   · 要等下次 App 醒来才补上一条「已满」—— 用户说的「隔一会儿才发过来」
+        //
+        // 改成 1 秒后的定时触发器：**排进系统之后就不依赖本进程存活**，
+        // 挂起了也照常弹。这一条直接影响「走满了立刻知道」的体验。
+        let request = UNNotificationRequest(
+            identifier: Self.baseID,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
         center.add(request) { error in
             if let error = error {
                 DispatchQueue.main.async {
