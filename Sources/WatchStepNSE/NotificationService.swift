@@ -103,6 +103,33 @@ final class NotificationService: UNNotificationServiceExtension {
         // 用户反馈的"错节"就是这个。
         let sharedAnchor = SharedState.anchor
         let anchor: Date
+
+        // STALE_PUSH_DROP（2026-12-21）
+        //
+        // 用户在 30 分钟刚结束、新一轮才 1 分钟时收到一条
+        // 「本轮还差 150 步（0/150）· 已坐 1 分钟」—— 明显不该催。
+        //
+        // 日志铁证：
+        //   14:37:09  服务器按旧锚点推 tick=42（它以为这轮过了 42 分钟）
+        //   14:37:38  手表才把新锚点报上去（晚了 29 秒）
+        // 这条推送是按旧锚点排的，到达时新一轮已经开始，它**已经作废**。
+        //
+        // 光换锚点重算正文不够：会算出"0/150 已坐 1 分钟"，那是新一轮的起始状态，
+        // 拿出来催人毫无意义，而且和服务器记录的 42 分钟打架。
+        // 所以：payload 锚点和共享锚点差得明显时，直接不显示这条。
+        // 宁可少一条（下一轮还有），也不能在刚走完时说"你还差 150 步"。
+        let mismatchLimit: TimeInterval = 90    // 超过 90 秒就算不同轮
+        if let sa = sharedAnchor, anchorEpoch > 0,
+           abs(sa.timeIntervalSince(payloadAnchor)) > mismatchLimit {
+            Self.ping("NSE_STALE_PUSH", extra: [
+                "payloadAge": Int(now.timeIntervalSince(payloadAnchor)),
+                "sharedAge": Int(now.timeIntervalSince(sa)),
+                "diff": Int(abs(sa.timeIntervalSince(payloadAnchor))),
+            ])
+            finish()          // 直接吞掉，不呈现任何通知
+            return
+        }
+
         if let sa = sharedAnchor {
             anchor = sa
         } else if anchorEpoch > 0 {

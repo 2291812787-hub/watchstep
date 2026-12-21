@@ -70,6 +70,12 @@ enum SharedState {
     }
 
     /// 标记本轮已达成。
+    /// 
+    /// ROUND_MARK（2026-12-21）：主 App 走满时**先调用这个**，再 reset。
+    /// 顺序反了就会出用户看到的那种图：刚走满，扩展立刻按新锚点算出
+    /// 「本轮还差 150 步（0/150）· 已坐 1 分钟」又催你一遍。
+    /// 因为 reset 里的 startNewRound 把 achievedAt 清空了，
+    /// 扩展读不到「这一轮刚结束」的痕迹，就当新一轮又该催了。
     static func markAchieved(at when: Date) {
         achievedAt = when
     }
