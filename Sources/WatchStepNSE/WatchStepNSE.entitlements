@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  通知扩展（WatchStepNSE.appex）的 entitlements。
+
+  2026-12-20：之前这个扩展**完全没有 entitlements 文件**，所以：
+    · 它和主 App 读不到同一份锚点（各读各的 UserDefaults，容器不同）
+    · 「走够了」这件事有两套判定，主界面和扩展经常对不上（错节）
+    · 扩展判定后写下的 Local.anchor 主 App 永远看不到
+
+  现在加上 App Group，两边共享一个 UserDefaults 域，
+  锚点和「本轮是否已满」只有一个真相。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.top.webchangming.step</string>
+	</array>
+</dict>
+</plist>

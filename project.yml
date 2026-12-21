@@ -19,7 +19,7 @@ options:
 settings:
   base:
     MARKETING_VERSION: "4.47"
-    CURRENT_PROJECT_VERSION: "87"
+    CURRENT_PROJECT_VERSION: "88"
     SWIFT_VERSION: "5.0"
     # 自签路线：手动签名，不自动要描述文件
     CODE_SIGN_STYLE: Manual
@@ -192,6 +192,11 @@ targets:
       - path: Sources/WatchStepNSE
         excludes:
           - "Info.plist"
+      # 2026-12-20：扩展需要 SharedState（App Group 共享锚点）。
+      # 它在 WatchStepCore 里 —— 之所以放那儿，是因为 AnchorStore 也依赖它，
+      # 而 AnchorStore 属于能在 Linux 上跑测试的纯逻辑模块。
+      # 不包含进来的话，扩展里 SharedState 是未定义的符号，直接编译失败。
+      - path: Sources/WatchStepCore
     info:
       path: Sources/WatchStepNSE/Info.plist
       properties:
@@ -213,4 +218,6 @@ targets:
         CODE_SIGN_IDENTITY: "Apple Distribution"
         DEVELOPMENT_TEAM: M9J47QVZX7
         PROVISIONING_PROFILE_SPECIFIER: "WatchStep AS NotificationService"
+        # 2026-12-20：共享 App Group，让扩展和主 App 读同一份锚点与"已满"状态
+        CODE_SIGN_ENTITLEMENTS: Sources/WatchStepNSE/WatchStepNSE.entitlements
 

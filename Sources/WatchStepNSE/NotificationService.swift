@@ -91,8 +91,25 @@ final class NotificationService: UNNotificationServiceExtension {
         // 数字看着对，节奏全错 —— 用户的原话就是「数字是准的，但催得莫名其妙」。
         //
         // 现在：服务器发来的 anchor 就是唯一真相（它由主 App 每轮 sync 上报）。
-        // `Local.anchor` 只在 payload 里没有 anchor 时兜底。
-        let anchor = anchorEpoch > 0 ? payloadAnchor : (Local.anchor ?? now)
+        // `SharedState.anchor` / `Local.anchor` 只在 payload 里没有 anchor 时兜底。
+        //
+        // SHARED_STATE（2026-12-20）：优先读 App Group 里的共享锚点 ——
+        // 那是主 App 刚写进去的**当前真相**，比 payload 里那条（可能几分钟前
+        // 就发出来了）更准。payload 锚点只在共享域为空时使用。
+        //
+        // 为什么不能反过来（payload 优先）：服务器 3 分钟才推一条，
+        // 中途你走满了、主 App 开了新一轮并写了共享锚点，扩展却还拿 payload
+        // 那条旧锚点算 → 说"已满"或"还差 X 步"，和主界面对不上。
+        // 用户反馈的"错节"就是这个。
+        let sharedAnchor = SharedState.anchor
+        let anchor: Date
+        if let sa = sharedAnchor {
+            anchor = sa
+        } else if anchorEpoch > 0 {
+            anchor = payloadAnchor
+        } else {
+            anchor = Local.anchor ?? now
+        }
 
         // 区间起点。
         //
@@ -168,6 +185,9 @@ final class NotificationService: UNNotificationServiceExtension {
                 // 先把自己这笔账记死 —— 这一步是同步的，一定会落盘。
                 // 之后哪怕 restart 请求没送出去，下一轮也从这里算。
                 Local.setAnchor(now)
+                // SHARED_STATE：同时写进 App Group，主 App 立刻就能看到
+                // 「这一轮已经在 now 结束」，不会再用旧锚点重复判定/重复重置。
+                SharedState.startNewRound(anchor: now)
 
                 // 再让服务端跟着前进。必须等请求真的发完才交出 contentHandler，
                 // 否则系统立刻回收扩展，这个请求就死在半路（上一版的全部问题）。

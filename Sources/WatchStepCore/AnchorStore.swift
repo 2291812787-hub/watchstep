@@ -29,14 +29,18 @@ final class AnchorStore {
     // MARK: - 锚点
 
     /// 上一次"走够"的时刻。
+    ///
+    /// SHARED_ANCHOR（2026-12-20）：读写都走 `SharedState`（App Group 容器），
+    /// 这样通知扩展看到的是**同一个锚点**。以前两处各存一份，
+    /// 用户看到的就是"错节"：主界面 25 分钟、通知说 78 分钟。
     var anchor: Date {
         get {
-            if let t = d.object(forKey: K.anchor) as? Date { return t }
+            if let t = SharedState.anchor { return t }
             let now = Date()
-            d.set(now, forKey: K.anchor)
+            SharedState.anchor = now
             return now
         }
-        set { d.set(newValue, forKey: K.anchor) }
+        set { SharedState.anchor = newValue }
     }
 
     var lastResetAt: Date? {
@@ -153,9 +157,16 @@ final class AnchorStore {
 
     /// 走够 → 归零。这是唯一允许写锚点的地方。
     func reset(to now: Date) {
-        anchor = now
         lastResetAt = now
         nudgingSince = nil
         lastNudgeAt = nil
+        // SHARED_STATE（2026-12-20）：让扩展知道这一轮已经在 now 结束。
+        // 不知道的话，下一条推送还会按旧锚点算"还差 X 步"或再判一次"已满"。
+        //
+        // 注意顺序：先 startNewRound（它比较的是**旧**锚点），再写 anchor。
+        // 反过来的话 startNewRound 看到"锚点已经是 now"会直接返回，
+        // 达成标记和轮次都不会更新 —— 那等于什么都没做。
+        SharedState.startNewRound(anchor: now)
+        anchor = now
     }
 }
