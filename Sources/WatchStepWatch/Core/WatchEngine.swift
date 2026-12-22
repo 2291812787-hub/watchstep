@@ -650,18 +650,27 @@ final class WatchEngine: ObservableObject {
         let decision = RuleEngine.decide(anchor: effAnchor, steps: effSteps, now: now, config: cfg)
         lastDecision = decision
 
-        // **每轮 tick 都同步一次锚点**，放在 switch 之前 —— 这样无论判定结果是什么
-        // （走够、该催、等待中、时段外），服务器都能拿到「现在是哪一轮、几点开始」。
+        // ★★ SYNC_ONCE_V1（2026-12-22）★★
         //
-        // 2026-12-11：以前只有 `.nudge` 分支会 `plan()`。于是手表走够、主 App 重置
-        // 成新一轮时，服务器**完全不知道**，还按旧锚点推上一轮的时间 ——
-        // 用户看到的就是「主界面已经新一轮（已坐 6 分钟），通知还在催上一轮」。
-        // 「结束靠手表」要成立，手表就必须每轮都说清楚，而不是顺手带一句。
-        NudgePush.shared.sync(anchor: AnchorStore.shared.anchor,
-                              target: cfg.targetSteps,
-                              tickMinutes: cfg.tickMinutes,
-                              windowMinutes: cfg.windowMinutes,
-                              activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+        // 原来这里**无条件**发一条 `sync(anchor: AnchorStore.shared.anchor)`，
+        // 然后再往下走判定；如果判定是 `.satisfied`，694 行又发一条
+        // `sync(anchor: now)`。同一次 tick 里两条 plan 带两个不同的锚点。
+        //
+        // 服务器日志铁证（2026-12-22）：
+        //   05:57:57.054  plan nextIn=1791
+        //   05:57:57.229  plan nextIn=85     ← 差 175ms，同一轮两条
+        // 服务器后到的覆盖先到的，于是"你手动重置了，它还在按旧锚点催"，
+        // 而且 nextIn 在 85 秒和 30 分钟之间来回跳 —— 用户看到的是连推两轮。
+        //
+        // 现在：走满时不在这里发，交给下面 694 那条用新锚点统一发。
+        // 其它情况（该催/等待/时段外）照旧每轮同步，让服务器知道是哪一轮。
+        if decision != .satisfied {
+            NudgePush.shared.sync(anchor: AnchorStore.shared.anchor,
+                                  target: cfg.targetSteps,
+                                  tickMinutes: cfg.tickMinutes,
+                                  windowMinutes: cfg.windowMinutes,
+                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+        }
 
         // 2026-12-12 定案后这里不再需要"闸门"：
         // 本地只剩 `kickoff` 一条，催促阶段本来就一条本地通知都没有，
