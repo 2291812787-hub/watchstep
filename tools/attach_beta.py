@@ -76,16 +76,23 @@ def main():
     key_path = os.path.expanduser(f"~/.private_keys/AuthKey_{key_id}.p8")
     api = ASC(key_id, issuer, key_path)
 
-    # 1) 找这个 build（上传后要等 Apple 处理，processingState 变成 VALID 才能挂组）
-    st, d = api.call("GET", f"/v1/builds?filter[app]={APP_ID}&filter[version]={a.build}&limit=1")
-    if st != 200:
-        sys.exit(f"查 build 失败 {st}: {json.dumps(d, ensure_ascii=False)[:300]}")
-    items = d.get("data") or []
-    if not items:
-        sys.exit(f"找不到 build {a.build}（可能还在处理，稍后重跑）")
-    build = items[0]
-    bid = build["id"]
+    # 1) 等 build 出现：altool 刚上传完时 Apple 那边还没建索引，
+    #    立刻查会返回空列表（CI 里就是这么失败的）。所以要先轮询等它出现。
     deadline = time.time() + a.wait
+    build = None
+    while True:
+        st, d = api.call("GET", f"/v1/builds?filter[app]={APP_ID}&filter[version]={a.build}&limit=1")
+        if st != 200:
+            sys.exit(f"查 build 失败 {st}: {json.dumps(d, ensure_ascii=False)[:300]}")
+        items = d.get("data") or []
+        if items:
+            build = items[0]
+            break
+        if time.time() > deadline:
+            sys.exit(f"等 build {a.build} 出现超时（{a.wait}s）；Apple 处理慢的话可加大 --wait")
+        print(f"build {a.build} 尚未出现在 Apple 侧，等 20 秒…")
+        time.sleep(20)
+    bid = build["id"]
     while build["attributes"].get("processingState") != "VALID":
         if time.time() > deadline:
             sys.exit(f"build {a.build} 处理超时，当前 {build['attributes'].get('processingState')}")
