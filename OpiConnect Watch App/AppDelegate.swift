@@ -81,9 +81,11 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
             // 必须在这个回调里就把消息发出去：等 App 起来再连 BLE 往往已经晚了。
             Task {
                 let msg = BLEMessage.action(id: payload.i, idx: idx, label: action.l, text: text)
-                let ok = await ActionDelivery.send(msg, id: payload.i)
+                let r = await ActionDelivery.send(msg, id: payload.i)
                 await MainActor.run {
-                    AppModel.shared.sendState = ok ? .sent : .queued
+                    // .sent 才算真送达；.bleOnly 是手机在旁边走蓝牙；
+                    // .queued 明确告诉用户「已排队，稍后补发」，不再永远卡在发送中
+                    AppModel.shared.sendState = (r == .queued) ? .queued : .sent
                 }
             }
             return
