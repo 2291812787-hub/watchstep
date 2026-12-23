@@ -97,7 +97,12 @@ def main():
             info["CFBundleVersion"] = a.build
             if bid.endswith(".watchkitapp") and a.version:
                 info["CFBundleShortVersionString"] = a.version
-            if a.version and bid == a.container_id:
+            # 2026-12-23：原来只给主 App 改版本，扩展停在 1.1 而主 App 是 1.2，
+            # Apple 判 "Invalid Code Signing (90179)" 拒收。
+            # 规则：嵌套 bundle 的 CFBundleShortVersionString 必须与宿主一致。
+            if a.version and a.container_id and (
+                bid == a.container_id or bid.startswith(a.container_id + ".")
+            ):
                 info["CFBundleShortVersionString"] = a.version
             with open(info_path, "wb") as fh:
                 plistlib.dump(info, fh)

@@ -87,6 +87,8 @@ jobs:
         run: |
           set -e
           # 用催步那套已经验证过的 repack_tf.py，不自己造签名轮子
+          # --version 会同步到主 App 和所有嵌套扩展（NSE/Widgets），
+          # 扩展版本低于宿主时 Apple 判 90179 Invalid Code Signing。
           python3 tools/repack_tf.py \
             --ipa "${{ steps.pkg.outputs.ipa }}" \
             --out "$RUNNER_TEMP/Wanxin-tf.ipa" \
