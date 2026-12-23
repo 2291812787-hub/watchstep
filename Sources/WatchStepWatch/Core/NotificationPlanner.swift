@@ -197,18 +197,52 @@ final class NotificationPlanner {
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
-    /// 只清「催促链」那批 id（c0..c61、接力、即时那条），**不动 kickoff**。
+    /// 只清「催促链」那批通知，**不动 kickoff**。
     ///
     /// 2026-12-12：kickoff 是本地唯一该活着的通知 —— 它负责「下一轮一定会开始」。
     /// 清链的时候如果把它一起清掉，服务器一旦丢了那次 plan 就彻底没人管了。
+    ///
+    /// ★★ ORPHAN_PURGE（2026-12-23）★★
+    ///
+    /// 用户实测：这一轮还剩 19 分钟，腕上自己弹出一条
+    /// 「该起身走走了 / 本轮还没走够 150 步」——`frozenNudge` 的措辞，
+    /// 也就是**旧精确链**的通知，跟当前这一轮毫无关系，而且不需要 App 醒着。
+    ///
+    /// 根因：原来这里只删 `chainID(0..<62)` 那 62 个**写死的 id**。
+    /// 任何编号落在 62 以后的、或者某个版本按不同间隔重建过链留下的
+    /// （c62、c63…），都不在名单里 → **永远删不掉，也没有任何代码再碰它**。
+    /// 它带着排程那一刻冻死的正文，到点就响，而且跨版本一直响下去。
+    ///
+    /// 现在改成**按前缀全清**：先问系统「我方到底挂着哪些」，
+    /// 带 `ws.nudge` 前缀、但不是 kickoff / test 的一律撤。
+    /// `removePendingNotificationRequests` 只接受已知 id，所以必须先 get。
     func purgeChainOnly() {
+        // 老的固定名单照删（get 是异步的，这一步保证同步路径立刻生效）
         var ids = [Self.baseID, Self.relayID]
         for i in 0..<Self.maxSlots { ids.append(Self.chainID(i)) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
+
         chain = []
         chainBodies = []
         relayArmed = false
+
+        // 再扫一遍：把名单之外的孤儿一起清掉，并把它们的 id 记进日志 ——
+        // 以后再出现「莫名其妙自己弹一条」，看 noteChain 就知道是谁留下的。
+        center.getPendingNotificationRequests { [weak self] reqs in
+            guard let self else { return }
+            let keep: Set<String> = [Self.kickoffID, Self.testID]
+            let orphans = reqs
+                .map { $0.identifier }
+                .filter { $0.hasPrefix(Self.baseID) && !keep.contains($0) && !ids.contains($0) }
+            guard !orphans.isEmpty else { return }
+            self.center.removePendingNotificationRequests(withIdentifiers: orphans)
+            self.center.removeDeliveredNotifications(withIdentifiers: orphans)
+            AnchorStore.shared.noteChain(
+                "清掉遗留通知 \(orphans.count) 条：\(orphans.prefix(6).joined(separator: ","))"
+            )
+            NetLog.rec("ORPHAN_PURGE n=\(orphans.count) ids=\(orphans.joined(separator: ","))")
+        }
     }
 
     /// 对外的清场入口：服务器活着时每轮 tick 都调，无条件。
