@@ -1177,10 +1177,27 @@ final class WatchEngine: ObservableObject {
         // 那个死循环的来源（`/diag` 里连续 5 条 `NSE_DROP n=2 far=2`）。
         NotificationPlanner.shared.purgeChainOnly()
 
-        // ① 启动那条：排在「这一轮窗口到期」的时刻。
-        //    走够后 anchor 已经是新锚点，所以 deadline = anchor + window。
-        let kickoffAt = RuleEngine.deadline(anchor: anchor, config: cfg)
-        if cfg.isActive(at: kickoffAt) {
+        // ★★ KICKOFF_ANCHOR_V1（2026-12-24）★★
+        //
+        // 用户实测：23:23 走满、新一轮开始，23:26（才过 2 分钟）手腕上就弹出
+        // 「该起身走走了 / 本轮 150 步 · 到点提醒你起身」。
+        // 服务器日志同一时刻是 `nextIn=1539`（完全正常），**说明这条不是服务器推的**，
+        // 而是本地 kickoff 立刻弹了。
+        //
+        // 根因：这里的 `anchor` 是函数**参数**（调用方 tick() 传进来的旧锚点）。
+        // 走满那一刻 tick() 里已经 `reset` 了 AnchorStore，但传进 reconcile 的
+        // 仍是重置前那个值，于是：
+        //     kickoffAt = 旧锚点 + 30 分钟 = 已经过去或马上到
+        // scheduleKickoff 的 `guard fireAt > now + 5` 拦不住（差值就在几秒内），
+        // 于是这条「下一轮开始」的兜底通知在**新一轮刚起步时**立刻弹出 ——
+        // 用户看到的就是"刚走完又被催"。
+        //
+        // 修法：直接用 AnchorStore 里**重置后**的真实锚点，不用参数。
+        let liveAnchorForKickoff = AnchorStore.shared.anchor
+        let kickoffAt = RuleEngine.deadline(anchor: liveAnchorForKickoff, config: cfg)
+        // 双保险：算出来的时刻必须真的在未来至少一个 tick 之外，
+        // 否则宁可撤掉这条，也不让它"现在"就响。
+        if cfg.isActive(at: kickoffAt), kickoffAt.timeIntervalSince(now) > 60 {
             NotificationPlanner.shared.scheduleKickoff(
                 at: kickoffAt,
                 targetSteps: cfg.targetSteps,

@@ -81,9 +81,16 @@ enum NudgeText {
     ///
     /// **绝不能带步数**：它是排进去那一刻冻结的，等 30 分钟后弹出时早就不准了。
     /// 步数由服务器那条（扩展现查 CMPedometer）负责 —— 这正是两条的分工。
+    ///
+    /// 措辞说明（2026-12-24）：这条的语义是**「这一轮窗口到期了，接下来开始提醒」**，
+    /// 不是"现在就起来走"。原来写「该起来走走了」，用户在新一轮刚起步时看到会以为
+    /// 是在催他，观感很差。改成陈述事实。
     static func kickoff(targetSteps: Int, tickMinutes: Int) -> String {
-        "该起来走走了 · 接下来每 \(max(1, tickMinutes)) 分钟提醒一次"
+        "本轮窗口到期 · 接下来每 \(max(1, tickMinutes)) 分钟提醒一次"
     }
+
+    /// kickoff 用的标题。与实时催促那条分开 —— 那条叫「该起身走走了」。
+    static let kickoffTitle = "开始新一轮提醒"
 
     /// "1 分钟后再提醒你一次" / "5 分钟后再提醒你一次"
     static func everyText(tickMinutes: Int) -> String {

@@ -205,7 +205,7 @@ final class NotificationPlanner {
     /// ★★ ORPHAN_PURGE（2026-12-23）★★
     ///
     /// 用户实测：这一轮还剩 19 分钟，腕上自己弹出一条
-    /// 「该起身走走了 / 本轮还没走够 150 步」——`frozenNudge` 的措辞，
+    /// 「该起身走走了 / 本轮还没走够 150 步」——旧精确链的措辞，
     /// 也就是**旧精确链**的通知，跟当前这一轮毫无关系，而且不需要 App 醒着。
     ///
     /// 根因：原来这里只删 `chainID(0..<62)` 那 62 个**写死的 id**。
@@ -284,7 +284,7 @@ final class NotificationPlanner {
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = Self.title
+        content.title = NudgeText.kickoffTitle
         content.body = NudgeText.kickoff(targetSteps: targetSteps, tickMinutes: tickMinutes)
         content.categoryIdentifier = Self.categoryID
         content.sound = .default
