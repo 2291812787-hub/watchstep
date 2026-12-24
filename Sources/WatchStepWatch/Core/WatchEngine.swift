@@ -602,23 +602,45 @@ final class WatchEngine: ObservableObject {
         let dft = UserDefaults.standard
         let lastPct = dft.object(forKey: "env.lastBatteryPct") as? Int
         let lastPctAt = dft.object(forKey: "env.lastBatteryPctAt") as? Date
+        // ★★ CHARGE_EVIDENCE_V2（2026-12-24）★★
+        //
+        // 用户实测：本轮已经走了 11 分钟（还剩 19 分钟），抬腕却显示「29 分钟」，
+        // 服务器日志同步出现 `plan nextIn=1798` —— 锚点被静默推到了「现在」。
+        //
+        // 根因就是下面这条判据太宽：**只凭「10 分钟内电量涨了 3%」** 就认定
+        // 刚充过电。可 watchOS 的电量读数是整数百分比，波动 3% 在没插线时
+        // 也会发生（温度、显示亮度、四舍五入）。一旦命中：
+        //   ① 锚点被推到 now，**且不走 reset()** → nudgingSince 被清、轮次不动
+        //   ② 下一次 sync 把这个假锚点报上去 → 服务器按 drift>=60 当成手动重开
+        //   ③ 服务器排到 anchor+30 分钟，界面显示「还剩 29 分钟」
+        //
+        // 修法：**必须同时有两个证据**才认充电 —— 电量上涨 ≥3% **并且**
+        // 此刻真的处于充电状态（batteryState 为 charging / full）。
+        // 电量跳变单独出现时只记一笔日志，绝不动锚点。
         if !(quiet == .charging || quiet == .offWrist),
            env.batteryPercent >= 0, let lp = lastPct, lp >= 0,
            let lat = lastPctAt,
            now.timeIntervalSince(lat) > 10 * 60,
            env.batteryPercent - lp >= 3 {
-            effAnchor = now
-            effSteps = 0
-            stepsInWindow = 0
-            AnchorStore.shared.anchor = now
-            AnchorStore.shared.nudgingSince = nil
-            AnchorStore.shared.noteChain(
-                "电量 \(lp)%→\(env.batteryPercent)%（中间 \(Int(now.timeIntervalSince(lat) / 60)) 分钟没醒）：判定刚充过电，按暂停处理，锚点推到现在"
-            )
-            NotificationPlanner.shared.disarmRelay()
-            NotificationPlanner.shared.replaceChain([], now: now) { _ in "" }
-            NotificationPlanner.shared.clearDeliveredNotificationCenter()
-            pendingNotifications = 0
+            // 电量涨了但没在充电 —— 读数抖动，不是充电，锚点一动不动。
+            if !env.charging {
+                AnchorStore.shared.noteChain(
+                    "电量 \(lp)%→\(env.batteryPercent)% 但未在充电：读数抖动，不动锚点"
+                )
+            } else {
+                effAnchor = now
+                effSteps = 0
+                stepsInWindow = 0
+                AnchorStore.shared.anchor = now
+                AnchorStore.shared.nudgingSince = nil
+                AnchorStore.shared.noteChain(
+                    "电量 \(lp)%→\(env.batteryPercent)% 且正在充电（中间 \(Int(now.timeIntervalSince(lat) / 60)) 分钟没醒）：判定刚充过电，按暂停处理，锚点推到现在"
+                )
+                NotificationPlanner.shared.disarmRelay()
+                NotificationPlanner.shared.replaceChain([], now: now) { _ in "" }
+                NotificationPlanner.shared.clearDeliveredNotificationCenter()
+                pendingNotifications = 0
+            }
         }
         if env.batteryPercent >= 0, !(quiet == .charging) {
             dft.set(env.batteryPercent, forKey: "env.lastBatteryPct")
