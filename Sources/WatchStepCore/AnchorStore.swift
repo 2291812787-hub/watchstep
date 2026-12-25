@@ -155,7 +155,7 @@ final class AnchorStore {
         if interval > longestIdle { longestIdle = interval }
     }
 
-    /// 走够 → 归零。这是唯一允许写锚点的地方。
+    /// 走够 → 归零。这是**正常流程**唯一允许写锚点的地方。
     func reset(to now: Date) {
         lastResetAt = now
         nudgingSince = nil
@@ -168,5 +168,34 @@ final class AnchorStore {
         // 达成标记和轮次都不会更新 —— 那等于什么都没做。
         SharedState.startNewRound(anchor: now)
         anchor = now
+    }
+
+    /// 暂停（充电 / 摘下 / 误判）时把锚点推到现在 —— **必须走这个入口**。
+    ///
+    /// PAUSE_ANCHOR_V1（2026-12-25）
+    ///
+    /// 用户实测：10:06 走满开新一轮，10:37 手表报给服务器的锚点却是 10:24，
+    /// 中间被推了 18 分钟。原因是散落在 WatchEngine 里的几处
+    /// `AnchorStore.shared.anchor = now` 各自为政：有的走 reset（会推进轮次），
+    /// 有的直接赋值（什么都不动），行为不一致，也无从审计。
+    ///
+    /// 现在统一：**暂停场景一律走这里**。它会
+    ///   · 更新 anchor（这是唯一目的）
+    ///   · 记一条 noteChain（哪一次推进、因为什么），便于事后追
+    ///   · **不**改 roundID / achievedAt（暂停不是"新一轮"，不能冒充走够）
+    ///
+    /// - Parameters:
+    ///   - now: 推到的时刻
+    ///   - reason: 审计用的原因（"充电"/"摘下"/"充电误判"…）
+    ///   - minJump: 只有跳动超过这个秒数才记审计（避免每分钟刷日志）
+    @discardableResult
+    func pauseAnchor(to now: Date, reason: String, minJump: TimeInterval = 300) -> Bool {
+        let jump = now.timeIntervalSince(anchor)
+        guard abs(jump) > 1 else { return false }
+        anchor = now
+        if jump > minJump {
+            noteChain("\(reason)：锚点推到现在（+\(Int(jump))s）")
+        }
+        return true
     }
 }

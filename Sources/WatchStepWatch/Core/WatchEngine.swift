@@ -445,7 +445,7 @@ final class WatchEngine: ObservableObject {
         // 3) 刚跨进生效时段：昨天夜里攒的空档不该在早上 8:00 立刻兑现。
         //    把锚点抬到时段起点，于是 8:00 一开门就有完整的一个窗口。
         if let start = RuleEngine.windowStart(now: now, config: cfg), stored < start {
-            AnchorStore.shared.anchor = start
+            AnchorStore.shared.pauseAnchor(to: start, reason: "跨进生效时段，锚点抬到起点", minJump: 0)
             return start
         }
 
@@ -572,17 +572,11 @@ final class WatchEngine: ObservableObject {
         if let q = quiet, q == .charging || q == .offWrist {
             effAnchor = now
             effSteps = 0
-            if abs(AnchorStore.shared.anchor.timeIntervalSince(now)) > 1 {
-                let jump = now.timeIntervalSince(AnchorStore.shared.anchor)
-                AnchorStore.shared.anchor = now
-                // 只在跳得远的时候记一条审计（充电开始时那种「推了两小时」值得留痕）；
-                // 每 60 秒的常规推进不记，否则会把审计刷满，真有事时反而看不见。
-                if jump > 300 {
-                    AnchorStore.shared.noteChain(
-                        "\(q == .charging ? "充电" : "摘下")中，按暂停：锚点推到现在"
-                    )
-                }
-            }
+            // PAUSE_ANCHOR_V1：统一入口，行为可审计
+            AnchorStore.shared.pauseAnchor(
+                to: now,
+                reason: q == .charging ? "充电中" : "已摘下"
+            )
             stepsInWindow = 0
         }
 
@@ -631,10 +625,11 @@ final class WatchEngine: ObservableObject {
                 effAnchor = now
                 effSteps = 0
                 stepsInWindow = 0
-                AnchorStore.shared.anchor = now
+                // PAUSE_ANCHOR_V1：统一入口
+                AnchorStore.shared.pauseAnchor(to: now, reason: "电量 \(lp)%→\(env.batteryPercent)% 且正在充电（充电后追认）")
                 AnchorStore.shared.nudgingSince = nil
                 AnchorStore.shared.noteChain(
-                    "电量 \(lp)%→\(env.batteryPercent)% 且正在充电（中间 \(Int(now.timeIntervalSince(lat) / 60)) 分钟没醒）：判定刚充过电，按暂停处理，锚点推到现在"
+                    "电量 \(lp)%→\(env.batteryPercent)% 且正在充电（中间 \(Int(now.timeIntervalSince(lat) / 60)) 分钟没醒）：判定刚充过电，按暂停处理"
                 )
                 NotificationPlanner.shared.disarmRelay()
                 NotificationPlanner.shared.replaceChain([], now: now) { _ in "" }
@@ -805,8 +800,29 @@ final class WatchEngine: ObservableObject {
                 } else {
                     NotificationPlanner.shared.cancelAll()
                 }
+                // ★★ NO_SILENT_ANCHOR_V1（2026-12-25）★★
+                //
+                // 这里原来是：
+                //     if now.timeIntervalSince(anchor) >= cfg.window {
+                //         AnchorStore.shared.anchor = now
+                //     }
+                //
+                // 也就是「安静状态（摘表/充电误判）下，只要本轮超时了，
+                // 就把锚点静默推到 now」。它**不走 reset()**，所以 roundID /
+                // achievedAt 都不动，界面上看不出任何变化，但下一次 sync 会把这个
+                // 被推迟的锚点报给服务器。
+                //
+                // 2026-12-25 实测：10:06 走满开新一轮，10:37 手表报给服务器的锚点
+                // 却是 10:24 —— 中间被这套逻辑推了 18 分钟。于是用户抬腕看到
+                // 「还剩 17 分钟」，可服务器刚刚按旧锚点推过一条「该起身走走了」，
+                // 两个数字互相打脸。
+                //
+                // 修法：**安静状态一律不动锚点。** 我们只是"不催"，没有权利
+                // 改变用户这一轮的起点。真要继续，走显式的 reset 路径。
                 if now.timeIntervalSince(anchor) >= cfg.window {
-                    AnchorStore.shared.anchor = now
+                    AnchorStore.shared.noteChain(
+                        "≈ 安静(\(q))中超时，但锚点保持不变（不静默推进）"
+                    )
                 }
                 nudgesToday = AnchorStore.shared.nudgesToday
                 break
