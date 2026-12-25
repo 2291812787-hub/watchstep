@@ -102,7 +102,7 @@ final class AnchorStore {
     /// 这是唯一能回答「提醒是什么时候、因为什么变空的」的证据。
     var chainLog: [String] {
         get { (d.array(forKey: K.chainLog) as? [String]) ?? [] }
-        set { d.set(Array(newValue.suffix(8)), forKey: K.chainLog) }
+        set { d.set(Array(newValue.suffix(24)), forKey: K.chainLog) }
     }
 
     func noteChain(_ line: String) {

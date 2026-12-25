@@ -134,6 +134,10 @@ final class WatchEngine: ObservableObject {
     private var pendingForce = false
     private var booted = false
 
+    /// SYNC_TRACE_V1：上一次写进 chainLog 的 sync 指纹。
+    /// 用来避免前台每秒一次 tick 把日志刷满 —— 只有真正变化时才记。
+    private var lastSyncSig: String = ""
+
     private init() {
         config = Config.load()
         nudgesToday = AnchorStore.shared.nudgesToday
@@ -682,6 +686,36 @@ final class WatchEngine: ObservableObject {
         // 现在：走满时不在这里发，交给下面 694 那条用新锚点统一发。
         // 其它情况（该催/等待/时段外）照旧每轮同步，让服务器知道是哪一轮。
         if decision != .satisfied {
+            // ★★ SYNC_TRACE_V1（2026-12-26）★★
+            //
+            // 用户实测：00:27 抬腕见「还剩 8 分钟 · 已坐 22 分钟」，
+            // 但服务器同一刻按 age=1801s（已过 30 分钟）推了一条。
+            // 服务器日志显示 16:26:40 推送、16:26:54 手表才报新锚点 —— 差 8 分钟。
+            //
+            // 说明手表内部存在**两条时间线**：一条拿去同步（服务器据此推送），
+            // 一条拿去显示（界面据此倒计时）。到底哪条在哪个时刻分叉，光看
+            // noteChain 的文字看不出来。
+            //
+            // 这里在每次 sync 前把三个值一起记下来，下次再出现直接对号：
+            //   sent   = 即将报给服务器的锚点
+            //   arg    = 本次判定用的 anchor（tick 传进来的）
+            //   ui     = AnchorStore 当前值（界面倒计时也用这个）
+            //   round  = 轮次号，能看出中间有没有开过新轮
+            let sentAnchor = AnchorStore.shared.anchor
+            let uiAnchor = AnchorStore.shared.anchor
+            let roundNow = SharedState.roundID
+
+            // 只在**有变化**时记一条，否则前台每秒一次 tick 会把 24 条日志几秒刷满。
+            // 判断依据：锚点（精确到秒）、轮次、判定结果三者任一不同。
+            let syncSig = "\(Self.hhmmss(sentAnchor))|\(Self.hhmmss(anchor))|\(roundNow)|\(Self.shortDecision(decision))"
+            if syncSig != lastSyncSig {
+                lastSyncSig = syncSig
+                AnchorStore.shared.noteChain(
+                    "→sync sent=\(Self.hhmmss(sentAnchor)) arg=\(Self.hhmmss(anchor))"
+                    + " ui=\(Self.hhmmss(uiAnchor)) round=\(roundNow)"
+                    + " steps=\(steps) d=\(Self.shortDecision(decision))"
+                )
+            }
             NudgePush.shared.sync(anchor: AnchorStore.shared.anchor,
                                   target: cfg.targetSteps,
                                   tickMinutes: cfg.tickMinutes,
@@ -1243,6 +1277,24 @@ final class WatchEngine: ObservableObject {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
         return f.string(from: d)
+    }
+
+    /// SYNC_TRACE_V1 用：HH:mm:ss，一秒的差别在排查时很关键。
+    static func hhmmss(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: d)
+    }
+
+    /// SYNC_TRACE_V1 用：判定的简称，避免自检页被长枚举名占满。
+    static func shortDecision(_ d: Decision) -> String {
+        switch d {
+        case .satisfied: return "sat"
+        case .nudge:     return "nudge"
+        case .waiting:   return "wait"
+        case .inactive:  return "off"
+        case .unknown:   return "unk"
+        }
     }
 
     // MARK: - 对外操作
