@@ -1,6 +1,9 @@
 import Foundation
 
 enum RelayClient {
+    /// 供日志打印，确认编译进包里的地址到底是什么。
+    static var debugURL: String { baseURL.isEmpty ? "<EMPTY!>" : baseURL }
+
     private static var baseURL: String {
         (Bundle.main.object(forInfoDictionaryKey: "OpiRelayURL") as? String ?? "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
