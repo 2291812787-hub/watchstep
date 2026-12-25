@@ -287,7 +287,18 @@ final class NotificationPlanner {
         content.title = NudgeText.kickoffTitle
         content.body = NudgeText.kickoff(targetSteps: targetSteps, tickMinutes: tickMinutes)
         content.categoryIdentifier = Self.categoryID
-        content.sound = .default
+        // 声音保留（watchOS 里震动由 sound 驱动，去掉就没有震动）。
+        // 不设 interruptionLevel —— 走系统默认（active），
+        // 专注/睡眠模式会按普通通知正常拦截。
+        //
+        // SOUND_TIERS_V1（2026-12-25）：用户要求「开始」和「走够了」可以有
+        // 自己的声音，跟中途催促区分开。
+        //
+        // **不能直接写 UNNotificationSoundName("Glass.caf")** —— 那需要先把
+        // 音频文件放进 bundle，否则系统找不到会**静默失败**（一声不响）。
+        // 在没有随包音频之前，稳妥做法是仍用默认音：至少保证"一定有声音、一定震动"。
+        // 声音分层等做了随包音效再启用。
+        content.sound = .default   // 有声音才有震动（watchOS 行为）
 
         var comps = Calendar.current.dateComponents(
             [.year, .month, .day, .hour, .minute, .second], from: fireAt)
@@ -406,7 +417,8 @@ final class NotificationPlanner {
             content.title = Self.title
             content.body = body(fire)
             content.categoryIdentifier = Self.categoryID
-            content.sound = .default
+            // 保留声音=保留震动；不设 interruptionLevel，走系统默认
+            content.sound = .default   // 有声音才有震动（watchOS 行为）
             // 这里曾经设过 .timeSensitive（时效性通知）。那是错的：
             // 它需要 com.apple.developer.usernotifications.time-sensitive 权限，
             // 免费签名的个人开发者账户拿不到。缺权限时 add() 不报错、待发条数
@@ -495,7 +507,7 @@ final class NotificationPlanner {
         content.title = title
         content.body = body
         content.categoryIdentifier = Self.categoryID
-        content.sound = .default
+        content.sound = .default   // 结果反馈（走够了）：保留声音
 
         // RELIABLE_FIRE_V1（2026-12-18）
         //
@@ -543,7 +555,7 @@ final class NotificationPlanner {
         content.title = title
         content.body = body
         content.categoryIdentifier = Self.categoryID
-        content.sound = .default
+        content.sound = .default   // 有声音才有震动（watchOS 行为）
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: secs, repeats: true)
         let request = UNNotificationRequest(identifier: Self.relayID, content: content, trigger: trigger)
@@ -609,7 +621,7 @@ final class NotificationPlanner {
         content.title = "测试 " + f.string(from: fire)
         content.body = "排定 \(f.string(from: fire)) 响，现在 \(f.string(from: now))"
         content.categoryIdentifier = Self.categoryID
-        content.sound = .default
+        content.sound = .default   // 有声音才有震动（watchOS 行为）
 
         center.removePendingNotificationRequests(withIdentifiers: [Self.testID])
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)

@@ -756,6 +756,7 @@ final class WatchEngine: ObservableObject {
             let justNudged = AnchorStore.shared.lastNudgeAt.map {
                 now.timeIntervalSince($0) < quietGap
             } ?? false
+            _ = justNudged   // NO_CUSTOM_HAPTICS：不再据此决定触感，保留供日志/调试
             var achievedNotified = false
             // ★★ ACHIEVED_ALWAYS（2026-12-18）★★
             //
@@ -773,14 +774,19 @@ final class WatchEngine: ObservableObject {
                 title: "走够了",
                 now: now
             )
-            // 震动跟着**实际发出的通知**走。
+            // ★★ NO_DOUBLE_HAPTIC（2026-12-25）★★
             //
-            // 2026-12-13：原来这里是先 `play(.success)`、再 `fireNow`，
-            // 而 fireNow 可能被闸门挡掉 —— 于是「震了但不弹」，用户无法理解
-            // 刚才那一下是什么。现在反过来：弹出来了才震，弹不出来就不震。
-            if achievedNotified || (justNudged && !isBackgroundNow()) {
-                WKInterfaceDevice.current().play(.success)
-            }
+            // 用户实测：同一条提醒，有时"嗡嗡"、有时"没声音"、有时"叮"，
+            // 手感和音效都对不上。查下来是**两套反馈叠在一起**：
+            //   ① 通知本身带 sound（系统播"叮" + 震动）
+            //   ② App 在这里再 play(.success)（手表上是一声"嗡嗡"）
+            // 两者一起响，听起来就是一个说不清的复合音；扩展失败时通知没声音，
+            // 就只剩 App 这记"嗡嗡"，于是"只有嗡嗡没有叮"。
+            //
+            // 现在：**由通知统一负责声音与震动，App 不再补 play()。**
+            // 通知发出去 = 用户一定会被提示到，不需要再叠一层。
+            // （achievedNotified 保留，用于判定"到底有没有弹出来"。）
+            _ = achievedNotified
             nudgesToday = AnchorStore.shared.nudgesToday
 
         case .nudge:
@@ -929,17 +935,19 @@ final class WatchEngine: ObservableObject {
             return false
         }
 
-        // 通知真的发出去了，配一串触感。间隔 0.7 秒，
-        // 连着调用会被系统合并成一下，必须错开时间。
-        let count = AnchorStore.shared.nudgesToday
-        let seq: [WKHapticType] = count < 3
-            ? [.notification, .retry]
-            : [.failure, .retry, .notification]
-        for (i, h) in seq.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7 * Double(i)) {
-                WKInterfaceDevice.current().play(h)
-            }
-        }
+        // ★★ NO_CUSTOM_HAPTICS（2026-12-25）★★
+        //
+        // 用户明确要求：**只要最原始的一声「叮」**，不要花活。
+        //
+        // 原来这里按 nudgesToday 计数播放不同序列：
+        //   前 3 次 → [.notification, .retry]（两下）
+        //   之后   → [.failure, .retry, .notification]（三下，0.7 秒一个）
+        // 于是同一条提醒，今天第 1 次和今天的第 5 次手感完全不同 ——
+        // 用户原话："震动已经五花八门了，目前感受到的都已经有三种"。
+        //
+        // 通知本身已经带 sound（一声叮 + 系统标准震动），
+        // App 再叠序列只会制造混乱。这里全部去掉。
+        AnchorStore.shared.noteChain("通知已发出（不叠加自定义触感）")
         return true
     }
 
