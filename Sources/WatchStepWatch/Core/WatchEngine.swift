@@ -737,6 +737,22 @@ final class WatchEngine: ObservableObject {
             // 继续每分钟弹一次，一直弹到用户点开 App 为止。
             NotificationPlanner.shared.disarmRelay()
 
+            // ★★ DROP_INFLIGHT_NUDGE（2026-12-26）★★
+            //
+            // 用户实测：刚走满 150 步，紧接着就收到「该起身走走了」，
+            // 点进主界面却是「还剩 30 分钟 · 0/150」（新一轮刚起）。
+            //
+            // 原因是时序竞态：走满那一刻手表发 restart 给服务器，
+            // 但服务器**已经按旧锚点把催促推出来了** —— 那条消息在路上，
+            // restart 到得再快也追不回。通知到达时这一轮已经结束。
+            //
+            // 上面这段注释本来就写着"先从通知中心撤掉"，但代码里其实没有这一句。
+            // 现在补上：走满瞬间清掉通知中心里我方已投递的通知，
+            // 用户看到的就是后面那条"走够了"，而不是刚过期的催促。
+            //
+            // 注意：只清**已投递**的，不动待发表的（kickoff 要留着）。
+            NotificationPlanner.shared.clearDeliveredNotificationCenter()
+
             // 不在这里 cancelAll：撤光和重排之间若被系统冻结，系统里一条通知都不剩，
             // 而 App 已死、没人能补。replaceChain 会自己撤掉多余槽位。
 

@@ -130,6 +130,32 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
+        // ★★ NEWER_ROUND_DROP（2026-12-26）★★
+        //
+        // 用户实测：刚走满 150 步，紧接着就弹出「该起身走走了」，
+        // 点进主界面却是「还剩 30 分钟 · 0/150」。
+        //
+        // 97 版的自检日志直接看到现场：
+        //   11:26:32  sync sent/arg/ui 全是同一个锚点（新一轮刚起）
+        //   11:26     服务器那条催促到达 —— 它是按**旧锚点**排的，在路上飞着
+        //
+        // 上面的 STALE_PUSH_DROP 本该拦住它，但阈值是 90 秒：
+        // 新旧锚点只差 14 秒时**没拦住**，于是"刚走满就催"照旧发生。
+        //
+        // 这里补一条更直接的判据：**只要共享锚点比 payload 锚点新，
+        // 就说明新一轮已经开始，这条推送天生作废。**
+        // 差多少都是一样 —— 推送是按旧锚点算的，别人已经翻篇了。
+        if let sa = sharedAnchor, anchorEpoch > 0,
+           sa.timeIntervalSince(payloadAnchor) > 5 {     // 5 秒容忍时钟抖动
+            Self.ping("NSE_NEWER_ROUND", extra: [
+                "payloadAt": Int(payloadAnchor.timeIntervalSince1970),
+                "sharedAt": Int(sa.timeIntervalSince1970),
+                "newerBy": Int(sa.timeIntervalSince(payloadAnchor)),
+            ])
+            finish()          // 吞掉：新一轮已经开始，这条催的是上一轮
+            return
+        }
+
         if let sa = sharedAnchor {
             anchor = sa
         } else if anchorEpoch > 0 {
