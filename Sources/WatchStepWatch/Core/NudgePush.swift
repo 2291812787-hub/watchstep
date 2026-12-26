@@ -213,6 +213,44 @@ final class NudgePush {
         post(["token": t, "cancel": true], tag: "CANCEL")
     }
 
+    /// ★★ WATCH_RESTART_V1（2026-12-26）★★
+    ///
+    /// 走满 150 步的那一刻，**主动**告诉服务器"新一轮从此刻开始"。
+    ///
+    /// 这是整个系统最后一个、也是最关键的缺口：
+    ///
+    /// 在此之前，`restart` 只由**通知扩展**发送 —— 而扩展只在**收到服务器推送时**
+    /// 才运行。于是形成死锁：
+    ///   服务器按旧锚点推送 → 你走满了 → 但扩展没被唤醒（没收到推送）
+    ///   → 没人发 restart → 服务器永远不知道新一轮开始了
+    ///   → 它继续按旧锚点算，认为"早就该催了"，于是继续推。
+    ///
+    /// 用户实测（2026-12-26 13:00~13:15）：
+    ///   手表自检页显示「本地仅 kickoff 13:30」，这一轮还剩 16 分钟；
+    ///   服务器日志却从 13:00 起就没再收到过任何 restart，
+    ///   于是 13:10、13:13 连推两条催促。
+    ///   我加的 90 秒 grace 只是把推送推迟，因为 restart 根本不会来。
+    ///
+    /// 现在：走满瞬间由主 App 直接发 restart，带真实锚点。
+    /// 服务端收到后会立刻把 nextAt 重排到 anchor + window，
+    /// 90 秒 grace 也就真正有意义了（它在等这条消息）。
+    func restart(anchor: Date, target: Int, tickMinutes: Int, windowMinutes: Int,
+                 activeFrom: Int, activeTo: Int) {
+        guard let t = token(), !t.isEmpty else { return }
+        lastPlanAt = Date()
+        pausedOnServer = false
+        post([
+            "token": t,
+            "restart": true,
+            "anchor": Int(anchor.timeIntervalSince1970),
+            "target": target,
+            "tickMinutes": tickMinutes,
+            "windowMinutes": windowMinutes,
+            "activeFrom": activeFrom,
+            "activeTo": activeTo,
+        ], tag: "RESTART")
+    }
+
     /// 上报的「最后一条还没送到」的请求。
     ///
     /// 2026-12-11：用户发现手表断网时**根本没有上报通道** —— 走够那一刻的

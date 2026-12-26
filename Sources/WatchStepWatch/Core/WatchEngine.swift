@@ -767,10 +767,22 @@ final class WatchEngine: ObservableObject {
             // 那条 `plan` 用的是 `anchor`（判定起点），两个网格差一步就是一次双响。
             // 走够后的新一轮 **必须立刻告诉服务器**，这是"结束靠手表"能成立的唯一方式。
             // 用 sync（锚点变了就绕过节流），别再只放一个 force plan 在气门口后面。
-            NudgePush.shared.sync(anchor: now, target: cfg.targetSteps,
-                                  tickMinutes: cfg.tickMinutes,
-                                  windowMinutes: cfg.windowMinutes,
-                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+            //
+            // ★★ WATCH_RESTART_V1（2026-12-26）★★
+            //
+            // 改用 restart 而不是 sync：服务端对 restart 的处理是
+            // 「无条件接受锚点 + 立刻把 nextAt 重排到 anchor + window」，
+            // 这正是"新一轮开始了"该有的语义。
+            //
+            // sync 只填 plan，而 plan 的锚点会被服务端的 drift 裁决挡住
+            // （差几十秒就判"未超 window，锚点保持"），于是新一轮永远推不动 ——
+            // 这就是用户 13:00 走满、13:10 服务器还在催的机制。
+            NudgePush.shared.restart(anchor: now,
+                                     target: cfg.targetSteps,
+                                     tickMinutes: cfg.tickMinutes,
+                                     windowMinutes: cfg.windowMinutes,
+                                     activeFrom: cfg.startMinute,
+                                     activeTo: cfg.endMinute)
             // 震动放在**通知真的发出去之后**（见下面 achievedNotified）。
             // 2026-12-13：这里原来是无条件 play(.success)，而后面那条
             // 「走够了」通知可能被闸门挡掉 —— 于是用户感到一震、屏幕什么都没有，
