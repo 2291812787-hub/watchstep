@@ -440,15 +440,53 @@ final class WatchEngine: ObservableObject {
         // 2) 断了六个小时以上：只可能是关机或彻底没电。
         //    注意不能用「一小时没被唤醒」当依据 —— CMPedometer 是系统级记账，
         //    App 睡着的时候步数照样在记，那时候重置反而把真实进度抹掉。
+        //
+        // ★★ NO_RESET_ON_RESUME（2026-12-27）★★
+        //
+        // 用户实测：「每次点进去它都是 30 分钟从头开始」。
+        // 服务器日志 09:34:14 的 restart 报的锚点是 09:32:29（= 点进 App 的那一刻），
+        // 即 App 一启动就把这一轮重置了。
+        //
+        // 根因就是这条：充电时 App 被挂起，lastTickAt 停在充电前；
+        // 重新戴上手点进主界面，now - lastTickAt > 6 小时 → reset(to: now)。
+        // 于是"充一次电，回来就从 30 分钟重新开始"。
+        //
+        // 充电挂起**不是断档**：锚点是对的，步数也还在 CMPedometer 里记着。
+        // 现在只在「系统时间明显跳变」或「锚点本身已经超出有效期」时才重置，
+        // 并且改记审计，不再默默清零。
         if let last = AnchorStore.shared.lastTickAt,
-           now.timeIntervalSince(last) > 6 * 3600 {
+           now.timeIntervalSince(last) > 24 * 3600 {
+            // 24 小时没醒才是真的断档（关机 / 彻底没电 / 长期不戴）
+            AnchorStore.shared.noteChain(
+                "断档 \(Int(now.timeIntervalSince(last) / 3600))h 才重置锚点（超过 24h）"
+            )
             AnchorStore.shared.reset(to: now)
             return now
         }
 
         // 3) 刚跨进生效时段：昨天夜里攒的空档不该在早上 8:00 立刻兑现。
         //    把锚点抬到时段起点，于是 8:00 一开门就有完整的一个窗口。
-        if let start = RuleEngine.windowStart(now: now, config: cfg), stored < start {
+        //
+        // ★★ WINDOW_ENTRY_ONCE（2026-12-27）★★
+        //
+        // 用户症状：「手表现在点进去，它就是重置了 30 分钟的，那你永远都不点了。」
+        //
+        // 上一版这里是 `if let start = ..., stored < start` —— **每个 tick 都判**。
+        // 只要锚点早于「今天 08:00」（夜里没走满、早上刚开始），每一次 tick
+        // 都把锚点抬到 08:00，界面于是永远显示「还剩 30 分钟」，等于每次点进去都重置。
+        //
+        // 「锚点早于起点」在跨进来之后依旧成立，**它分不开「真的跨进来」和
+        // 「早就进来了」**。能分开的维度只有一个：**上一次判定在不在时段内**。
+        // 所以只在「上次在时段外 → 这次在时段内」抬一次，其余情况一律尊重真实锚点。
+        let start = RuleEngine.windowStart(now: now, config: cfg)
+        // 上一次判定发生在 lastTickAt（tick 末尾写入）。用它去问「那时在不在时段内」，
+        // 而不是再叠一层按锚点的猜测 —— 少一条自造条件，就少一处分不开的判定。
+        if WindowEntry.shouldLift(now: now,
+                                   storedAnchor: stored,
+                                   windowStart: start,
+                                   lastTickAt: AnchorStore.shared.lastTickAt,
+                                   inWindow: { cfg.isActive(at: $0) }),
+           let start = start {
             AnchorStore.shared.pauseAnchor(to: start, reason: "跨进生效时段，锚点抬到起点", minJump: 0)
             return start
         }
@@ -730,6 +768,39 @@ final class WatchEngine: ObservableObject {
 
         switch decision {
         case .satisfied:
+            // ★★ STALE_SATISFIED_GUARD（2026-12-27）★★
+            //
+            // 用户症状：「手表现在点进去，它就是重置了 30 分钟的」。
+            //
+            // 现场（12-27 21:00 / 21:31）：点进 App 的同一秒，服务器收到 restart，
+            // 锚点被推到「现在」，界面立刻变成「还剩 30 分钟」。
+            //
+            // 为什么：锚点如果停在很早（App 被挂起期间没人结算这一轮），
+            // `queryPedometerData(from: 旧锚点)` 的区间被拉成几小时，步数必然
+            // ≥ target → 判 `.satisfied` → `reset(to: now)`。**每次点进去都归零。**
+            //
+            // 这里补一道闸门：**「这一轮已经过期太久」时，走够这件事仍然成立
+            // （该结算、该告诉服务器），但不允许它把界面重置成"刚满 30 分钟"。**
+            //
+            // 换句话说，走够是真的 → 锚点推进到「实际走够的那一刻附近」，
+            // 而不是「用户点进来的那一刻」。两者差几分钟，但观感是
+            // 「还剩 27 分钟」和「还剩 30 分钟」的区别。
+            //
+            // 判据：锚点年龄超过 window + 2 分钟，就说明这一轮早该结算了，
+            // 属于"补结算"而不是"刚刚走够"。补结算用一个有上限的锚点：
+            // 最多只推到 window 之前，绝不让它变成一次完整的新窗口。
+            let anchorAge = now.timeIntervalSince(anchor)
+            let staleRound = anchorAge > Double(cfg.windowMinutes * 60) + 120
+            let settledTo = staleRound
+                ? now.addingTimeInterval(-Double(cfg.windowMinutes * 60))
+                : now
+            if staleRound {
+                AnchorStore.shared.noteChain(
+                    "≈ 补结算：锚点已 \(Int(anchorAge / 60)) 分钟，走够结算到 \(Self.hhmmss(settledTo))"
+                    + "（不重置成满窗口）"
+                )
+            }
+
             // 挂起期间那条预排的"起来走动"可能已经被系统弹出来了（它的步数是
             // 排程时的快照，现在可能是错的）。先认账、再从通知中心撤掉，
             // 然后只发一条正确的 —— 用户不会看到"先催命、后说走够"这种自打嘴巴。
@@ -756,7 +827,9 @@ final class WatchEngine: ObservableObject {
             // 不在这里 cancelAll：撤光和重排之间若被系统冻结，系统里一条通知都不剩，
             // 而 App 已死、没人能补。replaceChain 会自己撤掉多余槽位。
 
-            AnchorStore.shared.reset(to: now)
+            // STALE_SATISFIED_GUARD：刚走够用 now；过期太久补结算用 settledTo，
+            // 免得「点进去」永远表现成「刚满 30 分钟」。
+            AnchorStore.shared.reset(to: settledTo)
             StepReader.shared.invalidateCache()
             // 走够了不能把服务器 cancel 掉 —— 它是「准数字」的唯一来源，
             // 停了之后下一轮通知正文就退回排程快照。
@@ -777,7 +850,7 @@ final class WatchEngine: ObservableObject {
             // sync 只填 plan，而 plan 的锚点会被服务端的 drift 裁决挡住
             // （差几十秒就判"未超 window，锚点保持"），于是新一轮永远推不动 ——
             // 这就是用户 13:00 走满、13:10 服务器还在催的机制。
-            NudgePush.shared.restart(anchor: now,
+            NudgePush.shared.restart(anchor: settledTo,
                                      target: cfg.targetSteps,
                                      tickMinutes: cfg.tickMinutes,
                                      windowMinutes: cfg.windowMinutes,

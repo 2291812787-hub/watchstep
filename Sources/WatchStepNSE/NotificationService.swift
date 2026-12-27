@@ -130,7 +130,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        // ★★ NEWER_ROUND_DROP（2026-12-26）★★
+        // ★★ NSE_NEWER_ROUND_DROP + KICKOFF_REARM（2026-12-27）★★
         //
         // 用户实测：刚走满 150 步，紧接着就弹出「该起身走走了」，
         // 点进主界面却是「还剩 30 分钟 · 0/150」。
@@ -147,12 +147,26 @@ final class NotificationService: UNNotificationServiceExtension {
         // 差多少都是一样 —— 推送是按旧锚点算的，别人已经翻篇了。
         if let sa = sharedAnchor, anchorEpoch > 0,
            sa.timeIntervalSince(payloadAnchor) > 5 {     // 5 秒容忍时钟抖动
+            let newerBy = Int(sa.timeIntervalSince(payloadAnchor))
             Self.ping("NSE_NEWER_ROUND", extra: [
                 "payloadAt": Int(payloadAnchor.timeIntervalSince1970),
                 "sharedAt": Int(sa.timeIntervalSince1970),
-                "newerBy": Int(sa.timeIntervalSince(payloadAnchor)),
+                "newerBy": newerBy,
             ])
-            finish()          // 吞掉：新一轮已经开始，这条催的是上一轮
+            // ★★ KICKOFF_REARM（2026-12-27 新增）★★
+            //
+            // 原来这里只是 `finish()` 一走了之。用户现场（12-27 19:53）：
+            //   · 服务器按旧锚点推 → 被这里吞掉 → **这一轮 30 分钟内一条都不响**
+            //   · 本地 kickoff 也没排到「新锚点 + 窗口」，于是没人把下一轮叫起来
+            //   · 用户点进 App 才用新锚点判定 → 「点进去就重置 30 分钟」
+            //
+            // 吞掉是对的（这条催的是上一轮），但**不能白吞**：
+            // 我们此刻正好知道新一轮是从什么时候开始的，要把本地的「新一轮启动」
+            // 通知重新排到 `共享锚点 + 窗口`，让这一轮能自己往下走。
+            //
+            // 只重排 kickoff，不呈现任何内容 —— 用户不该看到一条催上一轮的通知。
+            Self.rearmKickoff(from: sa, target: target, windowMinutes: windowMin)
+            finish()
             return
         }
 
@@ -314,6 +328,59 @@ final class NotificationService: UNNotificationServiceExtension {
             completion()
         }
     }
+
+    // MARK: - 新一轮的「启动」通知重排
+
+    /// 让本地的「新一轮启动」通知跟着**共享锚点**走。
+    ///
+    /// KICKOFF_REARM（2026-12-27）：只在「这条推送是上一轮的、被吞掉」时调用。
+    /// 那时我们是唯一知道新一轮从哪开始的人 —— 不在这里补一刀，
+    /// 这一轮就会彻底没人叫醒（30 分钟内一条通知都没有）。
+    ///
+    /// 与主 App 的 `NotificationPlanner.scheduleKickoff` 用**同一个 id**，
+    /// 所以两边谁先排谁赢，系统里永远只有一条，不会堆积。
+    ///
+    /// - Parameters:
+    ///   - anchor: 新一轮的起点（共享锚点，手表亲口说过的事实）
+    ///   - target: 目标步数
+    ///   - windowMinutes: 一轮多长（payload 的 `window`），决定排到哪一刻
+    private static func rearmKickoff(from anchor: Date, target: Int, windowMinutes: Int) {
+        let window = TimeInterval(max(1, windowMinutes) * 60)
+        let fireAt = anchor.addingTimeInterval(window)
+        guard fireAt.timeIntervalSinceNow > 5 else {
+            // 新一轮都已经过期了，补一条"马上就响"就是骚扰。
+            Self.ping("NSE_REARM_SKIP", extra: [
+                "anchorAge": Int(Date().timeIntervalSince(anchor)),
+            ])
+            return
+        }
+
+        let center = UNUserNotificationCenter.current()
+        // 先取消旧的那条：它可能是按**上一轮**的锚点排的，留着就是一次错误的叫醒。
+        center.removePendingNotificationRequests(withIdentifiers: [kickoffID])
+
+        let content = UNMutableNotificationContent()
+        content.title = "该起身走走了"
+        content.body = "新一轮开始，目标 \(target) 步"
+        content.sound = .default        // 有声音才有震动（watchOS 行为）
+
+        var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second],
+                                                    from: fireAt)
+        comps.timeZone = TimeZone.current
+        center.add(UNNotificationRequest(
+            identifier: kickoffID,
+            content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        )) { err in
+            Self.ping("NSE_REARM", extra: [
+                "fireIn": Int(fireAt.timeIntervalSinceNow),
+                "err": err == nil ? 0 : 1,
+            ])
+        }
+    }
+
+    /// 主 App 的 kickoff id。两边必须一致 —— 否则系统里会存在两条。
+    private static let kickoffID = "ws.kickoff"
 
     // MARK: - 走够后让服务端开新一轮
 
