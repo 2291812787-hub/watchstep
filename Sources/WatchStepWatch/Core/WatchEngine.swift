@@ -768,48 +768,22 @@ final class WatchEngine: ObservableObject {
 
         switch decision {
         case .satisfied:
-            // ★★ STALE_SATISFIED_GUARD（2026-12-27）★★
+            // ★★ SATISFIED_TRACE（保留取证，但不改行为）★★
             //
-            // 用户症状：「手表现在点进去，它就是重置了 30 分钟的」。
+            // 12-28 之后这里撤掉了 `STALE_SATISFIED_GUARD` —— 那个"补结算到
+            // now - window"的做法是错的：用户走满的时刻就是 now，
+            // 硬推到 30 分钟前，界面会显示「已坐 30 分」，比原来的问题更离谱。
             //
-            // 现场（12-27 21:00 / 21:31 / 22:33）：点进 App 的同一秒，服务器收到 restart，
-            // 锚点被推到「现在」，界面立刻变成「还剩 30 分钟」。
-            //
-            // 为什么：锚点如果停在很早（App 被挂起期间没人结算这一轮），
-            // `queryPedometerData(from: 旧锚点)` 的区间被拉成几小时，步数必然
-            // ≥ target → 判 `.satisfied` → `reset(to: now)`。**每次点进去都归零。**
-            //
-            // 这里补一道闸门：**「这一轮已经过期太久」时，走够这件事仍然成立
-            // （该结算、该告诉服务器），但不允许它把界面重置成"刚满 30 分钟"。**
-            //
-            // 换句话说，走够是真的 → 锚点推进到「实际走够的那一刻附近」，
-            // 而不是「用户点进来的那一刻」。两者差几分钟，但观感是
-            // 「还剩 27 分钟」和「还剩 30 分钟」的区别。
-            //
-            // 判据：锚点年龄超过 window + 2 分钟，就说明这一轮早该结算了，
-            // 属于"补结算"而不是"刚刚走够"。补结算用一个有上限的锚点：
-            // 最多只推到 window 之前，绝不让它变成一次完整的新窗口。
+            // 只留一个埋点，用来回答"走满时两边区间是不是一样"。
             let anchorAge = now.timeIntervalSince(anchor)
-            let staleRound = anchorAge > Double(cfg.windowMinutes * 60) + 120
-            let settledTo = staleRound
-                ? now.addingTimeInterval(-Double(cfg.windowMinutes * 60))
-                : now
-            // 现场取证：这组数是唯一能区分「真走够」和「区间被拉长」的依据。
-            // 用户实测 22:33 那次：NSE 16 秒前读到 139 步（还差 11），
-            // App 却判 ≥150 —— 只可能是两次用的区间不一样。
             DiagUpload.ping("SATISFIED", extra: [
                 "effAnchor": Int(effAnchor.timeIntervalSince1970),
                 "now": Int(now.timeIntervalSince1970),
                 "anchorAge": Int(anchorAge),
                 "steps": effSteps ?? -1,
                 "target": cfg.targetSteps,
-                "staleRound": staleRound ? 1 : 0,
-                "settledTo": Int(settledTo.timeIntervalSince1970),
                 "windowMin": cfg.windowMinutes,
             ])
-            if staleRound {
-                AnchorStore.shared.noteChain(
-                    "≈ 补结算：锚点已 \(Int(anchorAge / 60)) 分钟，走够结算到 \(Self.hhmmss(settledTo))"
                     + "（不重置成满窗口）"
                 )
             }
@@ -840,9 +814,8 @@ final class WatchEngine: ObservableObject {
             // 不在这里 cancelAll：撤光和重排之间若被系统冻结，系统里一条通知都不剩，
             // 而 App 已死、没人能补。replaceChain 会自己撤掉多余槽位。
 
-            // STALE_SATISFIED_GUARD：刚走够用 now；过期太久补结算用 settledTo，
-            // 免得「点进去」永远表现成「刚满 30 分钟」。
-            AnchorStore.shared.reset(to: settledTo)
+            // 走够就是 now —— 不再"补结算到 now - window"（见 SATISFIED_TRACE 注释）。
+            AnchorStore.shared.reset(to: now)
             StepReader.shared.invalidateCache()
             // 走够了不能把服务器 cancel 掉 —— 它是「准数字」的唯一来源，
             // 停了之后下一轮通知正文就退回排程快照。
@@ -863,7 +836,7 @@ final class WatchEngine: ObservableObject {
             // sync 只填 plan，而 plan 的锚点会被服务端的 drift 裁决挡住
             // （差几十秒就判"未超 window，锚点保持"），于是新一轮永远推不动 ——
             // 这就是用户 13:00 走满、13:10 服务器还在催的机制。
-            NudgePush.shared.restart(anchor: settledTo,
+            NudgePush.shared.restart(anchor: now,
                                      target: cfg.targetSteps,
                                      tickMinutes: cfg.tickMinutes,
                                      windowMinutes: cfg.windowMinutes,
