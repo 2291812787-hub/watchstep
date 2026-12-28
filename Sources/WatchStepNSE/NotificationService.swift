@@ -102,7 +102,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // 那条旧锚点算 → 说"已满"或"还差 X 步"，和主界面对不上。
         // 用户反馈的"错节"就是这个。
         let sharedAnchor = SharedState.anchor
-        let anchor: Date
+        var anchor: Date
 
         // STALE_PUSH_DROP（2026-12-21）
         //
