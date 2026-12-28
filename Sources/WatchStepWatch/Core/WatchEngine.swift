@@ -772,7 +772,7 @@ final class WatchEngine: ObservableObject {
             //
             // 用户症状：「手表现在点进去，它就是重置了 30 分钟的」。
             //
-            // 现场（12-27 21:00 / 21:31）：点进 App 的同一秒，服务器收到 restart，
+            // 现场（12-27 21:00 / 21:31 / 22:33）：点进 App 的同一秒，服务器收到 restart，
             // 锚点被推到「现在」，界面立刻变成「还剩 30 分钟」。
             //
             // 为什么：锚点如果停在很早（App 被挂起期间没人结算这一轮），
@@ -794,6 +794,19 @@ final class WatchEngine: ObservableObject {
             let settledTo = staleRound
                 ? now.addingTimeInterval(-Double(cfg.windowMinutes * 60))
                 : now
+            // 现场取证：这组数是唯一能区分「真走够」和「区间被拉长」的依据。
+            // 用户实测 22:33 那次：NSE 16 秒前读到 139 步（还差 11），
+            // App 却判 ≥150 —— 只可能是两次用的区间不一样。
+            DiagUpload.ping("SATISFIED", extra: [
+                "effAnchor": Int(effAnchor.timeIntervalSince1970),
+                "now": Int(now.timeIntervalSince1970),
+                "anchorAge": Int(anchorAge),
+                "steps": effSteps ?? -1,
+                "target": cfg.targetSteps,
+                "staleRound": staleRound ? 1 : 0,
+                "settledTo": Int(settledTo.timeIntervalSince1970),
+                "windowMin": cfg.windowMinutes,
+            ])
             if staleRound {
                 AnchorStore.shared.noteChain(
                     "≈ 补结算：锚点已 \(Int(anchorAge / 60)) 分钟，走够结算到 \(Self.hhmmss(settledTo))"

@@ -115,19 +115,40 @@ final class NotificationService: UNNotificationServiceExtension {
         // 这条推送是按旧锚点排的，到达时新一轮已经开始，它**已经作废**。
         //
         // 光换锚点重算正文不够：会算出"0/150 已坐 1 分钟"，那是新一轮的起始状态，
-        // 拿出来催人毫无意义，而且和服务器记录的 42 分钟打架。
-        // 所以：payload 锚点和共享锚点差得明显时，直接不显示这条。
+        // so：payload 锚点和共享锚点差得明显时，直接不显示这条。
         // 宁可少一条（下一轮还有），也不能在刚走完时说"你还差 150 步"。
-        let mismatchLimit: TimeInterval = 90    // 超过 90 秒就算不同轮
-        if let sa = sharedAnchor, anchorEpoch > 0,
-           abs(sa.timeIntervalSince(payloadAnchor)) > mismatchLimit {
-            Self.ping("NSE_STALE_PUSH", extra: [
+        //
+        // ★★ STALE_LIMIT_BY_WINDOW（2026-12-28）★★
+        //
+        // 上面那段 90 秒阈值是 2026-12-21 定下的，当时只觉得"差得多就不对"。
+        // 但它是把这**一整条通知直接吞掉**的代价 —— 12-28 上午的现场：
+        //
+        //   11:05:49  sharedAge=1989 payloadAge=1896 diff=93
+        //   11:40~11:58 连续 6 条，每条 diff 都是 93
+        //   结果：整轮一条都没响，用户原话「38 分延迟了一点都不催」
+        //
+        // 差 93 秒，只超阈值 3 秒，却让整轮彻底哑掉。这是**阈值选错维度**：
+        // 一轮是 30 分钟，差 3 秒和差 93 秒在"是不是同一轮"上没有区别。
+        //
+        // 现在的判据只有一个：**差多少才真的算不同轮？** 答案是半个窗口都不到
+        // 就一定是同一轮（锚点的秒级抖动、上报延迟、连发都在这个量级里）。
+        // 取 window 的 1/6（30 分钟 → 5 分钟），远超任何正常抖动，
+        // 又远小于一轮，不会把"上一轮的催"误放进来。
+        //
+        // **而且不丢弃了**：超阈值时改用共享锚点重算正文照常呈现。
+        // 一条数字略旧的通知，永远好过整轮一条都没有。
+        let windowSec = TimeInterval(max(1, windowMin) * 60)
+        let window = windowSec
+        let mismatchLimit: TimeInterval = max(180, windowSec / 6)     // 30 分钟一轮 → 5 分钟
+        let diffToShared = sharedAnchor.map { abs($0.timeIntervalSince(payloadAnchor)) } ?? 0
+        if let sa = sharedAnchor, anchorEpoch > 0, diffToShared > mismatchLimit {
+            // 仍然把这条报出来（诊断要看得到），但不再吞掉 —— 改用共享锚点算正文。
+            Self.ping("NSE_ANCHOR_RECONCILE", extra: [
                 "payloadAge": Int(now.timeIntervalSince(payloadAnchor)),
                 "sharedAge": Int(now.timeIntervalSince(sa)),
-                "diff": Int(abs(sa.timeIntervalSince(payloadAnchor))),
+                "diff": Int(diffToShared),
+                "limit": Int(mismatchLimit),
             ])
-            finish()          // 直接吞掉，不呈现任何通知
-            return
         }
 
         // ★★ NSE_NEWER_ROUND_DROP + KICKOFF_REARM（2026-12-27）★★
@@ -160,14 +181,20 @@ final class NotificationService: UNNotificationServiceExtension {
             //   · 本地 kickoff 也没排到「新锚点 + 窗口」，于是没人把下一轮叫起来
             //   · 用户点进 App 才用新锚点判定 → 「点进去就重置 30 分钟」
             //
-            // 吞掉是对的（这条催的是上一轮），但**不能白吞**：
-            // 我们此刻正好知道新一轮是从什么时候开始的，要把本地的「新一轮启动」
-            // 通知重新排到 `共享锚点 + 窗口`，让这一轮能自己往下走。
-            //
-            // 只重排 kickoff，不呈现任何内容 —— 用户不该看到一条催上一轮的通知。
+            // 不吞了（2026-12-28）—— 见下面，改成用新锚点重算正文照常呈现。
             Self.rearmKickoff(from: sa, target: target, windowMinutes: windowMin)
-            finish()
-            return
+            // 注意：**不 return**，继续往下走。下面 `if let sa = sharedAnchor`
+            // 会把 anchor 换成共享锚点，正文自然按新一轮重算。
+            //
+            // ★★ NEVER_SILENT（2026-12-28）★★
+            //
+            // 12-28 上午的教训：吞掉一条推送，代价是「这一小时唯一一次唤醒机会」。
+            // 手表没有常驻后台，服务器推一条就是一次机会，吞了就没了。
+            // 一条数字略旧的通知，永远好过一条都没有。
+            //
+            // 唯一的例外是「这条催的确实是上一轮、而用户刚走完」——
+            // 那种情况下面 `steps >= target` 会自然走进"走够了"分支，
+            // 用户看到的是一条正确的完成提示，不是什么都没发生。
         }
 
         if let sa = sharedAnchor {
@@ -176,6 +203,25 @@ final class NotificationService: UNNotificationServiceExtension {
             anchor = payloadAnchor
         } else {
             anchor = Local.anchor ?? now
+        }
+
+        // ★★ HONOR_STALE_FLAG（2026-12-28）★★
+        //
+        // 服务器在"很久没收到手表上报"时会照推，但会把 `staleAnchor` 打上。
+        // 那种情况下 payload 里的 anchor 是**几十分钟前的旧账**，
+        // 拿它当步数起点会把上一轮的步数全算进来（12-28 那次 1115 步）。
+        //
+        // 所以：标记为陈旧时，**宁可不用 payload 锚点**，退回本地记录的那个。
+        // 本地也没有就用 "now - window"，至少能给出一个"刚过去一轮"的语义，
+        // 而不是一个能吞下整个上午步数的长区间。
+        let staleFlag = (info["staleAnchor"] as? Int) ?? 0
+        if staleFlag == 1 {
+            let fallback = Local.anchor ?? now.addingTimeInterval(-windowSec)
+            Self.ping("NSE_STALE_FLAG", extra: [
+                "payloadAge": Int(now.timeIntervalSince(payloadAnchor)),
+                "localAge": Int(now.timeIntervalSince(fallback)),
+            ])
+            anchor = fallback
         }
 
         // 区间起点。
@@ -188,7 +234,7 @@ final class NotificationService: UNNotificationServiceExtension {
         //
         // 宁可"读不到就不判"（下面的闸门会拦），也绝不伪造一个更晚的起点。
         // 锚点过期时查询区间会很长，但闸门会用 age 判出来并拒绝判走够。
-        let window = TimeInterval(windowMin * 60)
+        // window 已在上面（mismatchLimit 那一段）定义，这里不再重复。
         let from = anchor
 
         pedometer.queryPedometerData(from: from, to: now) { data, err in
@@ -237,13 +283,46 @@ final class NotificationService: UNNotificationServiceExtension {
             let maxPlausible = Int(age * 2.5) + 60
             // 第二道：锚点本身过期（比一个窗口还久）时，这个区间跨轮的
             // 可能性极高 —— 即使步数"看起来合理"也不能当走够。
-            let anchorStale = age > window + 120
+            //
+            // ★★ NO_SATISFIED_OVER_WINDOW（2026-12-28）★★
+            //
+            // 原来是 `age > window + 120`。那 120 秒的余量是为了容忍"窗口刚过
+            // 一点点、人刚好走够"的正常情况，但它放过了今天最狠的一次事故：
+            //
+            //   12-28 10:34:14  anchorAge=1894  steps=1115  remain=0
+            //   1894 < 1920（window+120），于是**闸门没拦**，判了"走够"
+            //   → startNewRound(10:34:14) + restart
+            //   → 服务器锚点变成 10:34:14，而手表的另一条链还停在 10:32:39
+            //   → 之后 6 条推送 diff=93 全被吞，整轮一条都没响
+            //
+            // 1115 步这个数字本身就是证据：一轮 30 分钟里不可能走 1115 步，
+            // 那是**整个上午的步数**被算进了这个区间。而 `maxPlausible`
+            // 按 age 缩放，age 一大它也跟着变大，反而放过了它。
+            //
+            // 现实约束：真正的"走够 target 步"一定发生在窗口之内 ——
+            // 超过 window 还在判"走够"，只可能是区间跨了轮。
+            // 所以这里把余量从 120 秒收到 **0**：age > window 就一律可疑。
+            // 代价极小（窗口刚过几秒真走够的情况，下一轮会立刻补上），
+            // 收益是彻底堵死"拿几小时步数当这一轮"这条路。
+            let anchorStale = age > window
             let suspicious = steps >= target && (steps > maxPlausible || anchorStale)
             if suspicious {
                 Self.ping("NSE_IMPLAUSIBLE", extra: [
                     "steps": steps, "age": Int(age), "cap": maxPlausible,
                     "anchorAge": Int(age),
                 ])
+                // ★★ SUSPICIOUS_REARM（2026-12-28）★★
+                //
+                // 判了可疑就不能什么都不做 —— 那一轮里有条推送刚到我们手上，
+                // 是这一小时内唯一一次唤醒机会。锚点此刻已经过期（age > window），
+                // 说明这一轮永远等不到正常的"走够"结算了。
+                //
+                // 这里**不动锚点**（那是主 App 的事实，扩展没权利改），
+                // 只做一件事：把本地「新一轮启动」通知挪到"现在 + 一个 tick"，
+                // 保证十几分钟后还有东西叫醒我们，而不是彻底哑掉。
+                let soon = Date().addingTimeInterval(15 * 60)
+                Self.rearmKickoff(from: soon.addingTimeInterval(-window), target: target,
+                                  windowMinutes: windowMin)
             }
             if steps >= target && !suspicious {
                 content.title = "走够了"
