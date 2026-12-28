@@ -784,9 +784,6 @@ final class WatchEngine: ObservableObject {
                 "target": cfg.targetSteps,
                 "windowMin": cfg.windowMinutes,
             ])
-                    + "（不重置成满窗口）"
-                )
-            }
 
             // 挂起期间那条预排的"起来走动"可能已经被系统弹出来了（它的步数是
             // 排程时的快照，现在可能是错的）。先认账、再从通知中心撤掉，
