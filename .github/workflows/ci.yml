@@ -48,7 +48,7 @@ jobs:
 
   ipa:
     name: 无签名 IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: 安装 XcodeGen
