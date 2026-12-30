@@ -264,6 +264,45 @@ final class NotificationService: UNNotificationServiceExtension {
                 // 否则系统立刻回收扩展，这个请求就死在半路（上一版的全部问题）。
                 Self.notifyRestart(token: token, anchor: now)
             } else {
+                // ★★ GATE_IN_EXTENSION（2026-12-30）★★
+                //
+                // 用户实拍（12-30 11:00）：
+                //   主界面：正常 · 还剩 7 分钟 · 4/150 步
+                //   同时弹出的通知：「还差 150 步（0/150）· 已坐 21 分钟」
+                //
+                // 讽刺的是这两条说的是**同一轮**，只是按两个锚点各算一遍。
+                // 用户的原话点破了本质：
+                //   「问题是时间还没有到他要催的时间」
+                //
+                // 服务器**没有权利决定什么时候该催**。它的 nextAt 是按它内存里
+                // 那个锚点算的，而那个锚点随时可能和手表差几十分钟
+                // （App 挂起、同步延迟、历史假锚点）。锚点一错，它就开始按
+                // 自己的节奏催，完全不管手表那边还剩 7 分钟。
+                //
+                // 而手表才是唯一知道"这一轮从几点开始"的地方。
+                //
+                // 所以：**服务器只负责把"你来看看"这个信号推过来（心跳），
+                // 该不该真的弹，由扩展在此刻看一眼自己的锚点决定。**
+                //
+                // 这不是"吞掉推送"（那是 12-28 的错，会让整轮哑火）：
+                // 信号照收，只是不给用户看。下一轮心跳照样会来。
+                //
+                // 判据只有一个：从**手表自己的锚点**到现在，够不够一个窗口。
+                if age < window {
+                    Self.ping("NSE_GATED", extra: [
+                        "age": Int(age),
+                        "window": Int(window),
+                        "stay": Int(window - age),
+                        "steps": steps,
+                        "payloadAge": Int(now.timeIntervalSince(payloadAnchor)),
+                    ])
+                    // 还没到点 —— 这一条不呈现。把"下一轮启动"排到真正该催的时刻，
+                    // 保证到点一定有人叫醒（不依赖服务器的节奏）。
+                    Self.rearmKickoff(from: anchor, target: target, windowMinutes: windowMin)
+                    finish()
+                    return
+                }
+
                 content.title = "该起身走走了"
                 // 用**查询用的起点**算已坐时间，别用可能过期的原始锚点 ——
                 // 否则会出现「已坐 2 小时 · 还差 141 步」这种自相矛盾的正文。
