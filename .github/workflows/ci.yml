@@ -66,6 +66,10 @@ jobs:
           cat Sources/WatchStepCore/BuildInfo.swift
       - name: 生成工程
         run: xcodegen generate
+      - name: 固定 Xcode 26（Apple 要求 iOS 26 SDK 才能上传）
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          xcodebuild -version | head -2
       - name: 列出可用 Xcode
         run: |
           echo "=== default ==="
