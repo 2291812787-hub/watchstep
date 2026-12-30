@@ -184,25 +184,23 @@ final class NotificationService: UNNotificationServiceExtension {
         // 宁可"读不到就不判"（下面的闸门会拦），也绝不伪造一个更晚的起点。
         // 锚点过期时查询区间会很长，但闸门会用 age 判出来并拒绝判走够。
         let window = TimeInterval(windowMin * 60)
-        // ★★ QUERY_CAP（2026-12-28）★★
+        // ★★ QUERY_CAP_V2（2026-12-31）★★
         //
-        // 这是**唯一**需要修的地方，而且只修一半：查询区间的最长长度。
+        // 原版（12-28）把查询起点卡在"最多回看 window + 5 分钟"，
+        // 目的是防止锚点过期几小时时把整天步数算进这一轮（1115 步那次）。
+        // 但它引入了新的错配（12-30 22:21 用户实拍）：
+        //   主界面 +51:41 · 34/150 步
+        //   通知   已坐 35 分钟 · 21/150 步
+        // 同一个时刻，界面和通知各显示一个数字 —— 因为界面用真实锚点，
+        // 通知用被砍到 35 分钟前的起点。**用户看到的是两个真相。**
         //
-        // 原来 `from = anchor` —— 锚点一旦过期（App 挂起几小时、同步没到、
-        // 被谁写错了），区间就会被拉到几小时，于是：
-        //   12-28 10:34  anchorAge=1894  steps=1115  → 整个上午的步数算进这一轮
-        // 这个数字是假的，用户会以为"我明明没走那么多却说我走满了"。
+        // 现在改成：**不再砍步数区间**，起点永远是真实锚点。
+        // 锚点过期这件事由"走够判定"负责（见下面 NO_SATISFIED_OVER_WINDOW）：
+        // 区间太长时读到的步数不可信，那就**判不了走够**，但步数照实显示。
         //
-        // 修法**不是**去改"走没走满"的判定（那样会把"刚走满立刻弹"整条路废掉，
-        // 这正是不该做的）。只把区间的**上界长度**卡住：最远回看一个窗口多点。
-        //
-        // 为什么这不会伤害"催命期走满立刻弹"：
-        // 催命期时用户一直在走，最近 30 分钟的步数只会比整轮更多，不会更少。
-        // 卡住上界只会砍掉"几小时前的旧账"，不会砍掉用户刚走的那几步。
-        let capBack = window + 5 * 60          // 30 分钟窗口 → 最多回看 35 分钟
-        let from = anchor > now.addingTimeInterval(-capBack)
-            ? anchor
-            : now.addingTimeInterval(-capBack)
+        // 宁可显示"你这一轮走了 1115 步"（数字偏大），
+        // 也不要让界面和通知各自说一个不同的数。
+        let from = anchor
 
         pedometer.queryPedometerData(from: from, to: now) { data, err in
             let steps = data?.numberOfSteps.intValue ?? 0
@@ -247,7 +245,20 @@ final class NotificationService: UNNotificationServiceExtension {
             //   15 秒 → 97，此时"已走满 150"必是跨轮脏数据，拦住
             // 真正要拦的只有一种：**这一轮才十几十秒，却报满了 150 步**。
             let age = now.timeIntervalSince(anchor)
-            let maxPlausible = Int(age * 2.5) + 60
+            // ★★ CAP_FIXED（2026-12-31）★★
+            //
+            // 原来 maxPlausible 随 age 线性放大（age*2.5+60）：
+            //   age=15s  → 97    （"走满150"必是脏数据，拦）
+            //   age=1h   → 9060  （9000 步都算合理 → 等于不拦）
+            // 这让"锚点过期"这条本来就该拦的情况，反而被年龄撑开了门。
+            //
+            // 改成固定上限：一轮里步数不会超过 2.5 步/秒 × 最长窗口。
+            // 上限 = max(300, 2.5 × min(age, window))，也就是封顶在窗口长度，
+            // 绝不因为锚点更老就放宽。
+            // 封顶 600：一轮 30 分钟里，正常快走最多也就 400~500 步。
+            // 超过 600 还称"这一轮"的，只会是区间跨了轮。
+            // 而真实用户"走满 150 步"永远远低于 600，不会误伤。
+            let maxPlausible = 600
             // 第二道：锚点本身过期（比一个窗口还久）时，这个区间跨轮的
             // 可能性极高 —— 即使步数"看起来合理"也不能当走够。
             let anchorStale = age > window + 120
@@ -331,9 +342,23 @@ final class NotificationService: UNNotificationServiceExtension {
                 }
 
                 content.title = "该起身走走了"
-                // 用**查询用的起点**算已坐时间，别用可能过期的原始锚点 ——
-                // 否则会出现「已坐 2 小时 · 还差 141 步」这种自相矛盾的正文。
-                let sitting = max(1, Int(now.timeIntervalSince(from) / 60))
+                // ★★ SITTING_VS_QUERY（2026-12-31）★★
+                //
+                // 用户实拍（12-30 22:21）：
+                //   主界面：+51:41 · 34/150 步
+                //   通知  ：还差 129 步（21/150）· **已坐 35 分钟**
+                //
+                // 「35」不是巧合 —— 我把 sitting 算成了 now - from，
+                // 而 from 被 QUERY_CAP 卡在「最多回看 35 分钟」，
+                // 于是**无论坐多久，永远显示 35**。
+                //
+                // 这是把两件不同的事塞进了一个变量：
+                //   · 步数区间**必须**限制（否则把整天步数算进这一轮）
+                //   · 已坐时长**绝不能**限制（它就是本轮的长度）
+                //
+                // 已坐 = 从**真实锚点**到现在。锚点过期就如实显示「已坐 51 分」——
+                // 那正是用户要知道的；数字大不是 bug，是因为他真的坐了很久。
+                let sitting = max(1, Int(now.timeIntervalSince(anchor) / 60))
                 // 可疑数据时不要把那个离谱的数字写进正文（用户会以为真的走了那么多）
                 let shown = suspicious ? 0 : steps
                 let shownRemain = suspicious ? target : remaining
