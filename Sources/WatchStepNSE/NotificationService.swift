@@ -374,6 +374,41 @@ final class NotificationService: UNNotificationServiceExtension {
         }
     }
 
+    // MARK: - 新一轮的「启动」通知重排
+
+    /// 让本地的「新一轮启动」通知落在**手表自己的锚点**上。
+    ///
+    /// GATE_IN_EXTENSION（2026-12-30）：服务器现在只发心跳，由扩展决定弹不弹。
+    /// 心跳被拦下的那一刻我们就欠一个"到点叫醒" —— 否则本轮到了时间也没人说话。
+    /// 这里用 anchor + window 把 kickoff 排到该催的那一刻，幂等，重复调用无害。
+    ///
+    /// `ws.kickoff` 与主 App `NotificationPlanner.kickoffID` **必须是同一个 id**，
+    /// 否则系统里会存在两条，到点双响。
+    private static let kickoffID = "ws.kickoff"
+
+    private static func rearmKickoff(from anchor: Date, target: Int, windowMinutes: Int) {
+        let window = TimeInterval(max(1, windowMinutes) * 60)
+        let fireAt = anchor.addingTimeInterval(window)
+        guard fireAt.timeIntervalSinceNow > 5 else { return }
+
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [kickoffID])
+
+        let content = UNMutableNotificationContent()
+        content.title = "该起身走走了"
+        content.body = "新一轮开始，目标 \(target) 步"
+        content.sound = .default        // 有声音才有震动（watchOS 行为）
+
+        var comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second],
+                                                    from: fireAt)
+        comps.timeZone = TimeZone.current
+        center.add(UNNotificationRequest(
+            identifier: kickoffID,
+            content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        ), withCompletionHandler: nil)
+    }
+
     // MARK: - 走够后让服务端开新一轮
 
     /// 同步等到请求结束（成功、失败都算），最长 5 秒。
