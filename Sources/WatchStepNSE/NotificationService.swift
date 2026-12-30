@@ -52,7 +52,16 @@ final class NotificationService: UNNotificationServiceExtension {
         let info = request.content.userInfo
         let target = max(1, (info["target"] as? Int) ?? 150)
         let grace = (info["grace"] as? Double) ?? 40.0
-        let windowMin = max(1, (info["window"] as? Int) ?? 30)
+        // ★★ WINDOW_UNIT（2026-12-30）★★
+        //
+        // payload 里的 `window` 是**秒**（1800 = 30 分钟），不是分钟。
+        // 这个变量以前叫 windowMin，但取的却是秒 —— 名字错了，害我算错一次：
+        // 我在 rearmKickoff 里传了 `windowMinutes: windowMin`（1800），
+        // 它内部再 ×60 → 108000 秒 = 30 小时，于是 GATE 的判据
+        // `age < window` 永远成立，**每一条推送都被放行**。
+        // 现场：NSE_GATED window=108000 age=2526 → 全放行，用户看到「全是起来走走」。
+        let windowSec = TimeInterval(max(1, (info["window"] as? Int) ?? 1800))
+        let windowMin = max(1, Int(windowSec / 60))
         let anchorEpoch = (info["anchor"] as? Double) ?? 0
 
         let content = request.content.mutableCopy() as? UNMutableNotificationContent
@@ -298,7 +307,25 @@ final class NotificationService: UNNotificationServiceExtension {
                     ])
                     // 还没到点 —— 这一条不呈现。把"下一轮启动"排到真正该催的时刻，
                     // 保证到点一定有人叫醒（不依赖服务器的节奏）。
-                    Self.rearmKickoff(from: anchor, target: target, windowMinutes: windowMin)
+                    // ★★ GATE_AS_TEXT（2026-12-30 修）★★
+                    //
+                    // 原方案是「不呈现」（直接 finish）。**行不通**：
+                    // UNNotificationServiceExtension 无法阻止通知显示 ——
+                    // 只要交回 contentHandler，系统就会弹，而我们交回的是
+                    // 服务器写的占位正文（「本轮 150 步 · 到点提醒你起身」），
+                    // 用户看到的是一张模板卡片，比不弹更糟（12-30 15:45 实拍）。
+                    //
+                    // 改成：不拦，但把正文换成此刻真实的数字。
+                    // 一条内容正确的通知，远好过一张服务器模板。
+                    // 真正「该不该响」的控制还是放回服务器：让它的节奏别乱跳。
+                    Self.ping("NSE_EARLY_TEXT", extra: [
+                        "age": Int(age),
+                        "stay": Int(window - age),
+                        "steps": steps,
+                    ])
+                    content.title = "还剩 \(max(1, Int((window - age) / 60))) 分钟"
+                    content.body = "本轮 \(steps)/\(target) 步 · 还差 \(max(0, target - steps)) 步"
+                    self.bestAttempt = content
                     finish()
                     return
                 }
