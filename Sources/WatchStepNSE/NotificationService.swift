@@ -222,6 +222,10 @@ final class NotificationService: UNNotificationServiceExtension {
             // restart 一次都没发出去过。这是死循环的另一半原因。
             let token = (info["dev"] as? String) ?? (info["token"] as? String)
 
+            // NSE_SYNC：这次唤醒本身就证明"手表还在"，顺手把真实锚点报上去。
+            // 这是服务器唯一可靠的同步通道 —— 主 App 在后台几乎不会被给到 tick。
+            Self.syncAnchor(token: token, anchor: anchor, target: target, windowSec: window)
+
             // ── 合理性闸门 v2（2026-12-18）──────────────────────────────
             //
             // 用户实测（持续多天）：
@@ -472,6 +476,53 @@ final class NotificationService: UNNotificationServiceExtension {
             content: content,
             trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
         ), withCompletionHandler: nil)
+    }
+
+    // MARK: - 每次被唤醒都补报一次锚点
+
+    /// ★★ NSE_SYNC（2026-12-31）★★
+    ///
+    /// 用户实拍（12-31 21:40）：「过了 26 分钟，就一开始提醒了一下，
+    /// 接下来每隔 3 分钟都没提醒。」
+    ///
+    /// 服务器日志：`silent 锚点已 63 分钟 > 60 分钟，停推等手表上报`。
+    /// 它停得没错 —— 手上那份锚点一小时没更新，拿它催人一定是错的。
+    ///
+    /// 但**手表根本不会主动上报**：watchOS 在后台几乎不给 tick，
+    /// 主 App 的 `sync()` 自然跑不起来。这不是 bug，是平台限制。
+    ///
+    /// 而每次推送**一定会唤醒通知扩展**（NSE_FIRED 就是证据）。
+    /// 所以这就是唯一稳定存在的同步通道：**扩展被唤醒时顺手报一次锚点**。
+    ///
+    /// 用 sync 而不是 restart：restart 的语义是「这一轮结束了」，
+    /// 会被服务器当成新一轮；这里只是「我还在，现状是这样」。
+    private static func syncAnchor(token: String?, anchor: Date, target: Int, windowSec: TimeInterval) {
+        guard let token, !token.isEmpty,
+              let url = URL(string: "https://watch.webchangming.top/nudge") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 5
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "ws": 1,
+            "token": token,
+            "heartbeat": 1,          // 明确标出：这只是心跳，不是新一轮
+            "anchor": Int(anchor.timeIntervalSince1970),
+            "target": target,
+            "window": Int(windowSec),
+            "tick": 180,
+        ])
+
+        final class Box: @unchecked Sendable { var status = -1 }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        let task = URLSession.shared.dataTask(with: req) { _, resp, _ in
+            box.status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + 3.0)
+        ping("NSE_SYNC", extra: ["status": box.status, "anchorAge": Int(Date().timeIntervalSince(anchor))])
     }
 
     // MARK: - 走够后让服务端开新一轮
