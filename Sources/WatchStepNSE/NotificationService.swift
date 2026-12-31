@@ -259,10 +259,23 @@ final class NotificationService: UNNotificationServiceExtension {
             // 超过 600 还称"这一轮"的，只会是区间跨了轮。
             // 而真实用户"走满 150 步"永远远低于 600，不会误伤。
             let maxPlausible = 600
-            // 第二道：锚点本身过期（比一个窗口还久）时，这个区间跨轮的
-            // 可能性极高 —— 即使步数"看起来合理"也不能当走够。
-            let anchorStale = age > window + 120
-            let suspicious = steps >= target && (steps > maxPlausible || anchorStale)
+            // ★★ SATISFIED_IS_SATISFIED（2026-12-31）★★
+            //
+            // 用户实拍（12-31 17:20）：
+            //   NSE_FIRED        steps=291 remain=0   ← 他真的走满了
+            //   NSE_IMPLAUSIBLE  steps=291 cap=600 age=3241  ← 被判可疑
+            //   → 一条「走够了」都没弹出去；同一时刻服务器还在发「该起身走走了」
+            //
+            // 罪魁是这行 `anchorStale = age > window + 120`：
+            // 锚点老了（54 分钟 > 32 分钟）就判「可疑」，把**真实的走满**也拦掉。
+            //
+            // 锚点旧只说明"这一轮拖得久"（App 挂起、同步没到、服务器没跟），
+            // **不说明步数是假的**。291 步完全正常，没有任何可疑之处。
+            //
+            // 走满的唯一判据是 steps >= target。唯一还能称可疑的是
+            // 「步数大到一轮里不可能出现」—— 那个由 maxPlausible 负责。
+            // 锚点新旧不该参与这个判断。
+            let suspicious = steps >= target && steps > maxPlausible
             if suspicious {
                 Self.ping("NSE_IMPLAUSIBLE", extra: [
                     "steps": steps, "age": Int(age), "cap": maxPlausible,
