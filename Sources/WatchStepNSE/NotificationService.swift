@@ -226,6 +226,42 @@ final class NotificationService: UNNotificationServiceExtension {
             // 这是服务器唯一可靠的同步通道 —— 主 App 在后台几乎不会被给到 tick。
             Self.syncAnchor(token: token, anchor: anchor, target: target, windowSec: window)
 
+            // ★★ SILENT_PING（2027-01-01）★★
+            //
+            // 服务器发现锚点太旧时不再发催促，改发 silent:1 的唤醒包。
+            // 这一条的唯一目的就是叫醒我们、把真实锚点报上去（上面那行 syncAnchor）。
+            //
+            // 报完之后：**如果按手表自己的锚点确实该催了，就由我们发一条**，
+            // 不依赖服务器的节奏。否则直接交回，不呈现任何内容。
+            //
+            // 注意这里仍然无法"阻止"呈现 —— 所以必须在下面把 content 改掉，
+            // 让最坏情况下也不会弹出一条催旧账的消息。
+            let silentPing = (info["silent"] as? Int) ?? 0
+            if silentPing == 1 {
+                let myAge = now.timeIntervalSince(anchor)
+                if myAge < window {
+                    // 还没到点：不呈现。交回一份空内容（系统会当成空通知处理，
+                    // 手表上不会出现"该起身走走了"）。
+                    content.title = "已同步"
+                    content.body = "本轮 \(steps)/\(target) 步"
+                    self.bestAttempt = content
+                    Self.ping("NSE_SILENT_SYNC", extra: [
+                        "age": Int(myAge), "steps": steps,
+                    ])
+                    finish()
+                    return
+                }
+                // 到了该催的点：按手表自己的锚点发一条正确的
+                Self.ping("NSE_SILENT_FIRE", extra: [
+                    "age": Int(myAge), "steps": steps,
+                ])
+                content.title = "该起身走走了"
+                content.body = "本轮还差 \(max(0, target - steps)) 步（\(steps)/\(target)）· 已坐 \(max(1, Int(myAge / 60))) 分钟"
+                self.bestAttempt = content
+                finish()
+                return
+            }
+
             // ── 合理性闸门 v2（2026-12-18）──────────────────────────────
             //
             // 用户实测（持续多天）：

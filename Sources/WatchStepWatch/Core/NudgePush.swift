@@ -297,9 +297,22 @@ final class NudgePush {
             NetLog.mark("\(tag) \(code)" + (err == nil ? "" : " err"))
             // 失败就把这条留成待补发（只留最新一条，锚点是覆盖语义）。
             // CANCEL 不排队：取消是「别推了」，补发一条过期的取消没意义。
-            if !ok, tag.hasPrefix("PLAN"), let payload = retryPayload {
+            // ★★ RESTART_ALSO_QUEUES（2027-01-01）★★
+            //
+            // 原来这里只对 `tag.hasPrefix("PLAN")` 排队补发。
+            // 但 `restart()` 用的 tag 是 **"RESTART"** —— 它**从来没被补发过**。
+            //
+            // 用户实拍（01-01 16:33 → 17:13）：
+            //   16:33 主 App 判走够（steps=203），restart 发出去但没送到
+            //   16:33~17:13 服务器一直按 35 分钟前的旧锚点推「该起身走走了」
+            //   17:13:38 才收到 manual reset（而这时手表早就开了几轮）
+            //
+            // restart 是"这一轮结束了"的唯一表达，丢了它 =
+            // 服务器永远不知道你已经走满，会一直催下去。
+            // 所以 RESTART 失败也必须进补发队列，和 PLAN 同等对待。
+            if !ok, tag.hasPrefix("PLAN") || tag.hasPrefix("RESTART"), let payload = retryPayload {
                 UserDefaults.standard.set(payload, forKey: Self.pendingKey)
-            } else if ok, tag.hasPrefix("PLAN") {
+            } else if ok, tag.hasPrefix("PLAN") || tag.hasPrefix("RESTART") {
                 UserDefaults.standard.removeObject(forKey: Self.pendingKey)
             }
         }.resume()
