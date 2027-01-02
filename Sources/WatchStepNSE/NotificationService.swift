@@ -224,7 +224,20 @@ final class NotificationService: UNNotificationServiceExtension {
 
             // NSE_SYNC：这次唤醒本身就证明"手表还在"，顺手把真实锚点报上去。
             // 这是服务器唯一可靠的同步通道 —— 主 App 在后台几乎不会被给到 tick。
-            Self.syncAnchor(token: token, anchor: anchor, target: target, windowSec: window)
+            // ★★ HEARTBEAT_USE_SHARED（2027-01-02）★★
+            //
+            // 这里原来发的是 `anchor` —— 但那个变量早被上面的逻辑换成了
+            // **服务器 payload 里的旧锚点**。于是心跳变成了：
+            //   手表把服务器自己的旧值报回去 → 服务器认为"没变化" → 继续按旧账推。
+            //
+            // 现场（01-02 19:12）：
+            //   heartbeat anchor 11:12:56 -> 10:39:48 (diff -1988s)
+            // 箭头后面才是服务器采纳的值，而它恰恰是旧值 —— 方向是反的。
+            //
+            // 心跳必须报 `sharedAnchor`（App Group 里手表自己写的那个），
+            // 那才是"这一轮从几点开始"的真实事实。
+            Self.syncAnchor(token: token, anchor: sharedAnchor ?? anchor,
+                            target: target, windowSec: window)
 
             // ★★ SILENT_PING（2027-01-01）★★
             //
