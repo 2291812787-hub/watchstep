@@ -73,7 +73,31 @@ final class StepReader {
         // STEPS_LIVE_V1（2026-12-18）：前台 3 秒刷一次时，5 秒缓存会把
         // 每一步都吃掉 —— 用户看到界面几乎不动。前台缩到 0.8 秒，
         // 后台仍是 5 秒（后台本来 60 秒一轮，缓存长点无所谓）。
-        let cacheTTL: TimeInterval = WKExtension.shared().applicationState == .background ? 5.0 : 0.8
+        // ★★ CACHE_TTL_V2（2027-01-02）★★
+        //
+        // 原来前台 0.8 秒 —— 等于每秒都在重查整个 [anchor, now] 区间。
+        // CMPedometer 每次重查长区间都很贵，且**每次都要等系统结算**，
+        // 于是前台看着"一直在查"，实际上数字纹丝不动。
+        //
+        // 配合上面的 settleDelay，改成前台 3 秒缓存：
+        // 3 秒读一次已结算数据，数字稳定地往前走，不再"卡住然后突然满"。
+        let cacheTTL: TimeInterval = WKExtension.shared().applicationState == .background ? 10.0 : 3.0
+        // ★★ SETTLE_DELAY（2027-01-02）★★
+        //
+        // 用户实拍：「进度条卡在 140 几不动，无论我怎么走它都不动，
+        // 然后忽然有一刻就忽然满了。」
+        //
+        // 这是 CMPedometer 的**结算延迟**：区间终点取 `now` 时，
+        // 最后一段时间系统还没算完，返回的是"已结算部分"。
+        // 于是你走了 10 步，读到的还是旧值；等缓冲区刷了，数字突然跳上去。
+        //
+        // 修法：**终点退后几秒**，只查已经结算完的部分。
+        // 代价是显示上最多晚 5 秒，换来的是每一步都能稳定反映。
+        // 这比"卡住不动然后突然满"好得多。
+        let settleDelay: TimeInterval = 5
+        let toSettled = to.addingTimeInterval(-settleDelay)
+        let effectiveTo = toSettled > from ? toSettled : to
+
         lock.lock()
         if let v = cachedValue, let f = cachedFrom, let t = cachedTo,
            abs(f.timeIntervalSince(from)) < 1.0,
@@ -89,7 +113,7 @@ final class StepReader {
         // 那样等于永远少算最近一段时间，用户看到的数字只会更小。
         // CMPedometer 的记账延迟由「高频重查 + 取最大值」来消化：
         // 前台 1 秒一轮，缓冲一记账下一次就追上来了。
-        pedometer.queryPedometerData(from: from, to: to) { [weak self] data, err in
+        pedometer.queryPedometerData(from: from, to: effectiveTo) { [weak self] data, err in
             guard let self = self else { return }
             // 取数失败一定要留痕：CMError 105 = 运动授权没给，其余码说明别的毛病。
             // 以前这个 err 被直接丢掉，diag.log 里看不出"通知里为什么是 0"。
@@ -101,7 +125,7 @@ final class StepReader {
                 self.lock.lock()
                 self.cachedValue = value
                 self.cachedFrom = from
-                self.cachedTo = to
+                self.cachedTo = effectiveTo
                 self.lock.unlock()
             } else {
                 self.lock.lock()

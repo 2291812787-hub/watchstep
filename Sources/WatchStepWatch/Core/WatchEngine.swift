@@ -129,6 +129,8 @@ final class WatchEngine: ObservableObject {
     private var observerTickAt: Date?
     /// 冷启动三次 boot 的去重时刻。
     private var bootTickAt: Date?
+    /// 上一次给服务器补发 start（闹钟保活）的时刻。防止每 tick 都发。
+    private var lastAlarmKeepaliveAt: Date?
     /// 这一轮查询是什么时候发起的。用来解除卡死，见 tick()。
     private var busySince: Date?
     private var pendingForce = false
@@ -385,6 +387,13 @@ final class WatchEngine: ObservableObject {
         let cfg = config
         let anchor = saneAnchor(now: now, cfg: cfg)
         AnchorStore.shared.lastTickAt = now
+
+        // 把上次没送到的动作补发掉。
+        //
+        // 走满那一刻如果断网，「这一轮结束/开始」就丢了，服务器会一直催下去
+        // （12-31 用户实拍过两次）。这里是唯一的补偿点 —— 以前写了 flushPending
+        // 却没人调用，等于没有补发机制。
+        NudgePush.shared.flushPending()
 
         // force 的语义就是「现在到底怎样」：用户点进来、回到前台、后台任务醒来、
         // 常驻会话启动。这种时刻绝不能拿缓存回答 —— 刚走够 200 步点进来却读到
@@ -754,11 +763,15 @@ final class WatchEngine: ObservableObject {
                     + " steps=\(steps) d=\(Self.shortDecision(decision))"
                 )
             }
-            NudgePush.shared.sync(anchor: AnchorStore.shared.anchor,
-                                  target: cfg.targetSteps,
-                                  tickMinutes: cfg.tickMinutes,
-                                  windowMinutes: cfg.windowMinutes,
-                                  activeFrom: cfg.startMinute, activeTo: cfg.endMinute)
+            // ★★ LOCAL_IS_AUTHORITY（2027-01-02）★★
+            //
+            // 这里原来每轮 tick 都发一次 `sync(anchor:...)`，把锚点报给服务器。
+            // 那是旧架构的产物 —— 服务器要靠锚点自己算"该不该催"。
+            //
+            // 现在服务器**不判断任何事**，只认「开始/结束/暂停」三个动作。
+            // 所以这里什么都不发：一轮的起止由下面的 `.satisfied` 和暂停逻辑
+            // 各自发一次即可。少了这份持续上报，
+            // 也就少了"服务器锚点和本地对不上"这一整类故障。
         }
 
         // 2026-12-12 定案后这里不再需要"闸门"：
@@ -827,18 +840,20 @@ final class WatchEngine: ObservableObject {
             // ★★ WATCH_RESTART_V1（2026-12-26）★★
             //
             // 改用 restart 而不是 sync：服务端对 restart 的处理是
-            // 「无条件接受锚点 + 立刻把 nextAt 重排到 anchor + window」，
-            // 这正是"新一轮开始了"该有的语义。
+            // ★★ ROUND_START（2027-01-02）★★
             //
-            // sync 只填 plan，而 plan 的锚点会被服务端的 drift 裁决挡住
-            // （差几十秒就判"未超 window，锚点保持"），于是新一轮永远推不动 ——
-            // 这就是用户 13:00 走满、13:10 服务器还在催的机制。
-            NudgePush.shared.restart(anchor: now,
-                                     target: cfg.targetSteps,
-                                     tickMinutes: cfg.tickMinutes,
-                                     windowMinutes: cfg.windowMinutes,
-                                     activeFrom: cfg.startMinute,
-                                     activeTo: cfg.endMinute)
+            // 走满分两条路同时走，互不依赖：
+            //   ① 本地立刻归零 + 弹「走够了」（下面几行，不等任何网络）
+            //   ② 告诉服务器「这一轮结束了，新的一轮开始，30 分钟后再叫我」
+            //
+            // 以前这里发的是 `restart(anchor:)` —— 里面还带着锚点，
+            // 服务器要拿它做 drift 裁决。现在服务器只认 action，
+            // 不需要知道锚点，也就不可能出现"锚点对不上"。
+            NudgePush.shared.roundStart(
+                window: TimeInterval(cfg.windowMinutes * 60),
+                tick: TimeInterval(cfg.tickMinutes * 60),
+                target: cfg.targetSteps
+            )
             // 震动放在**通知真的发出去之后**（见下面 achievedNotified）。
             // 2026-12-13：这里原来是无条件 play(.success)，而后面那条
             // 「走够了」通知可能被闸门挡掉 —— 于是用户感到一震、屏幕什么都没有，
@@ -1000,6 +1015,35 @@ final class WatchEngine: ObservableObject {
             // 那会用判定用的 `anchor`（可能比真实锚点早几十秒）盖掉刚同步的值，
             // 服务器又得重新对齐一次。一处上报，只信一处。
 
+            // ★★ SERVER_ALARM_KEEPALIVE（2027-01-02）★★
+            //
+            // 服务器现在只认「开始/结束/暂停」。如果它那边没有闹钟
+            // （比如服务重启、或者我们这一轮开始时网络断了），
+            // 它就永远不会叫醒我们。
+            //
+            // 所以每一轮进行中（waiting / nudge），只要发现"服务器最近没推过东西"
+            // 且本地还没走满，就补一次 start。服务器收到会重定闹钟，
+            // 且 start 是幂等的（重复 start 只是把闹钟往后挪到 window）。
+            //
+            // 只在**距上次推送超过一个窗口**时才补，避免每次 tick 都发。
+            if !NudgePush.shared.pushAlive(maxAge: TimeInterval(cfg.windowMinutes * 60)) {
+                let quiet = now.timeIntervalSince(anchor)
+                // 只在"这一轮还活着、且还没到该催的点"时补。
+                // 已经超时太多就交给本地 kickoff 去兜，不再追着服务器要。
+                if quiet < TimeInterval(cfg.windowMinutes * 60) {
+                    let last = lastAlarmKeepaliveAt ?? .distantPast
+                    if now.timeIntervalSince(last) > 300 {
+                        lastAlarmKeepaliveAt = now
+                        NudgePush.shared.roundStart(
+                            window: TimeInterval(cfg.windowMinutes * 60) - quiet,
+                            tick: TimeInterval(cfg.tickMinutes * 60),
+                            target: cfg.targetSteps
+                        )
+                        NetLog.mark("闹钟保活：距上次推送太久，补发 start（剩 \(Int(TimeInterval(cfg.windowMinutes * 60) - quiet))s）")
+                    }
+                }
+            }
+
         case .waiting, .inactive, .unknown:
             // 锚点同步已经在 switch 之前统一做过了，这里不用再调。
             break
@@ -1144,15 +1188,23 @@ final class WatchEngine: ObservableObject {
             // 充电 / 摘下要**连后台一起撤**：人不在手边，链留着就是到点白震。
             clearChain("安静:\(q)", now: now,
                        allowBackground: (q == .charging || q == .offWrist))
-            // 服务端不知道充电 / 摘表，不叫停它会在充电座上每 3 分钟推一条。
-            NudgePush.shared.cancel()
+            // ★★ ROUND_PAUSE（2027-01-02）★★
+            //
+            // 服务器现在不认 `cancel`（没有这个动作了），只认 `pause`。
+            // 而且暂停用**绝对时间**：我们算好"恢复的时刻"，让服务器自己到点重启闹钟。
+            //
+            // 为什么不用"暂停"再"恢复"两个信号：暂停期间手表可能整个冻住，
+            // 恢复信号发不出去，服务器就会永远闭嘴（12-31 就是这样哑掉的）。
+            let until = cfg.pausedUntil ?? now.addingTimeInterval(Double(cfg.windowMinutes * 60))
+            NudgePush.shared.roundPause(until: until)
             return
         }
 
         guard cfg.isActive(at: now) else {
             clearChain("非活动时段", now: now)
-            // 服务端自己也有时段门禁兜底；这里主动叫停，改时段后不用等它对齐。
-            NudgePush.shared.cancel()
+            // 非活动时段：暂停到下一次生效时刻（服务器自己到点恢复）
+            let resumeAt = cfg.nextActiveStart(after: now) ?? now.addingTimeInterval(3600)
+            NudgePush.shared.roundPause(until: resumeAt)
             return
         }
 
@@ -1481,6 +1533,8 @@ final class WatchEngine: ObservableObject {
     /// 立刻恢复，不等暂停到期。
     func resumeNow() {
         update { $0.pausedUntil = nil }
+        // 告诉服务器提前恢复（它会重新定一个 window 的闹钟）
+        NudgePush.shared.roundResume()
     }
 
     /// 此刻是否处于暂停（含「时段外」以外的显式暂停）。
